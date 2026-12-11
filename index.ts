@@ -1,0 +1,25 @@
+/**
+ * Pi Agent plugin entry.
+ *
+ * It only wires resources: Core services are created lazily per project, so
+ * loading this extension never touches the vault.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ServiceCache } from "./core/bootstrap/create-services.ts";
+import { registerIngestCommand } from "./commands/wiki-ingest.ts";
+import { registerQueryCommand } from "./commands/wiki-query.ts";
+import { registerLintTool } from "./tools/wiki-lint.ts";
+import { registerStagingTools } from "./tools/wiki-staging.ts";
+
+export default function piWiki(pi: ExtensionAPI): void {
+  const cache = new ServiceCache();
+
+  registerIngestCommand(pi, cache);
+  registerQueryCommand(pi, cache);
+  registerLintTool(pi, cache);
+  registerStagingTools(pi, cache);
+
+  pi.on("session_shutdown", () => {
+    cache.closeAll();
+  });
+}

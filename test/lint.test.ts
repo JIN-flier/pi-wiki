@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { newKnowledgeId, newSourceId, knowledgePath, sourceDocPath } from "../core/domain/identity.ts";
+import { sha256Text } from "../core/adapters/validation/hash.ts";
+import { StagingWorkspace, STATE_FILE } from "../core/adapters/markdown/staging-workspace.ts";
+import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts";
+
+const ORIGINAL = "raw bytes of the original document\n";
+const sha = sha256Text(ORIGINAL);
+
+async function put(root: string, path: string, content: string): Promise<void> {
+  const target = join(root, path);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, content, "utf8");
+}
+
+async function seedValidVault(root: string): Promise<{ sourceId: string; noteId: string }> {
+  const sourceId = newSourceId();
+  const noteId = newKnowledgeId();
+  await put(root, sourceDocPath(sourceId), sourceMarkdown({
+    id: sourceId,
+    title: "Seed Document",
+    sha256: sha,
+    originalFile: "seed.txt",
+  }));
+  await put(root, `sources/${sourceId}/seed.txt`, ORIGINAL);
+  await put(root, knowledgePath("concept", noteId), knowledgeMarkdown({
+    id: noteId,
+    type: "concept",
+    title: "Seed Concept",
+    sourceRefs: [sourceId],
+    body: `# Definition\n\nSee [[maps/Seed]] for navigation and [[${sourceId}]] for the source.\n`,
+  }));
+  await put(root, "maps/Seed.md", `# Seed\n\n- [[${noteId}]]\n`);
+  await put(root, sourceDocPath(sourceId).replace(/\.md$/, ".md"), sourceMarkdown({
+    id: sourceId,
+    title: "Seed Document",
+    sha256: sha,
+    originalFile: "seed.txt",
+  }));
+  return { sourceId, noteId };
+}
+
+test("vault lint passes on a consistent vault", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  await seedValidVault(vault.root);
+  const report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.equal(report.ok, true, JSON.stringify(report.errors));
+  assert.ok(report.checked >= 3);
+});
+
+test("vault lint reports hash, original, duplicate id and manifest problems", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const { sourceId } = await seedValidVault(vault.root);
+
+  await put(vault.root, `sources/${sourceId}/seed.txt`, "tampered bytes\n");
+  let report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.ok(report.errors.some((error) => error.code === "HASH_MISMATCH"), JSON.stringify(report.errors));
+
+  await rm(join(vault.root, `sources/${sourceId}/seed.txt`));
+  report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.ok(report.errors.some((error) => error.code === "ORIGINAL_MISSING"), JSON.stringify(report.errors));
+
+  // A second file claiming the same id.
+  const duplicate = knowledgeMarkdown({
+    id: newKnowledgeId(),
+    type: "method",
+    title: "Copy",
+    sourceRefs: [sourceId],
+  }).replace(/kn-[0-9a-f-]{36}/, newKnowledgeId());
+  const firstId = /id: (kn-[0-9a-f-]{36})/.exec(duplicate)?.[1];
+  if (firstId) {
+    await put(vault.root, `wiki/methods/${firstId}.md`, duplicate);
+    await put(vault.root, `wiki/topics/${firstId}.md`, duplicate);
+  }
+  report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.ok(report.errors.some((error) => error.code === "ID_DUPLICATE"), JSON.stringify(report.errors));
+
+  await vault.services.manifest.save({
+    schema_version: 1,
+    updated_at: new Date().toISOString(),
+    sources: [
+      {
+        id: sourceId,
+        kind: "source",
+        path: `sources/${sourceId}/${sourceId}.md`,
+        schema_version: 1,
+      },
+      {
+        id: newSourceId(),
+        kind: "source",
+        path: "sources/missing/missing.md",
+        schema_version: 1,
+      },
+    ],
+    knowledge: [],
+  });
+  report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.ok(
+    report.errors.some((error) => error.code === "MANIFEST_MISMATCH"),
+    JSON.stringify(report.errors),
+  );
+});
+
+test("vault lint catches a dangling wikilink in a map", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  await seedValidVault(vault.root);
+  await put(vault.root, "maps/Broken.md", "# Broken\n\n- [[kn-00000000-0000-7000-8000-000000000000]]\n");
+  const report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.ok(report.errors.some((error) => error.code === "LINK_NOT_FOUND"), JSON.stringify(report.errors));
+});
+
+test("staging workspace writes candidates and records base hashes", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const stagingRoot = join(vault.root, ".wiki/staging");
+  const workspace = await StagingWorkspace.create(stagingRoot, {
+    run_id: "run-1",
+    status: "prepared",
+    input_path: join(vault.root, "inbox/x.md"),
+    input_sha256: "0".repeat(64),
+    input_original_name: "x.md",
+    source_id: newSourceId(),
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    lint_rounds: 0,
+  });
+
+  const change = await workspace.writeCandidate({
+    kind: "map",
+    action: "create",
+    target: "maps/Test.md",
+    content: "# Test\n",
+  });
+  assert.equal(change.staged_path, "changes/maps/Test.md");
+  assert.equal(await workspace.readCandidateByTarget("maps/Test.md"), "# Test\n");
+  assert.deepEqual((await workspace.listChanges()).map((entry) => entry.target), ["maps/Test.md"]);
+
+  await workspace.recordBaseHashes(new Map([["maps/Test.md", "abc"]]));
+  assert.equal((await workspace.listChanges())[0]?.base_sha256, "abc");
+
+  await assert.rejects(
+    () => workspace.writeCandidate({ kind: "map", action: "create", target: "../escape.md", content: "x" }),
+    /unsafe/,
+  );
+
+  assert.equal((await StagingWorkspace.listRuns(stagingRoot)).length, 1);
+  const reopened = await StagingWorkspace.open(stagingRoot, "run-1");
+  assert.ok(reopened);
+  assert.equal((await reopened?.readState())?.status, "prepared");
+  assert.ok(STATE_FILE);
+
+  await workspace.removeCandidate(change.staged_path);
+  assert.deepEqual(await workspace.listChanges(), []);
+
+  await workspace.cleanup();
+  assert.deepEqual(await StagingWorkspace.listRuns(stagingRoot), []);
+});

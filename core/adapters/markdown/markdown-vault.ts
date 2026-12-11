@@ -1,0 +1,219 @@
+/**
+ * Markdown vault adapter: the only writer of published knowledge.
+ *
+ * Every write goes through a temporary file plus rename. Files about to be
+ * replaced are copied into a backup directory first, so the journal can undo a
+ * partially applied commit.
+ */
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
+import type { KnowledgeEntity, KnowledgeFrontmatter, KnowledgeType } from "../../domain/knowledge.ts";
+import { isKnowledgeType } from "../../domain/knowledge.ts";
+import type { SourceEntity, SourceFrontmatter } from "../../domain/source.ts";
+import type {
+  MapEntity,
+  PublishOptions,
+  VaultChange,
+  VaultDocument,
+  VaultRepository,
+  VaultSnapshot,
+} from "../../ports/vault-repository.ts";
+import { parseMarkdown } from "../validation/frontmatter.ts";
+
+const SCAN_ROOTS = ["sources", "wiki", "maps"] as const;
+
+export class MarkdownVault implements VaultRepository {
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = resolve(root);
+  }
+
+  absolute(relPath: string): string {
+    if (!isSafeRelativePath(relPath)) {
+      throw new Error(`unsafe vault path: ${relPath}`);
+    }
+    return join(this.root, relPath);
+  }
+
+  toRelative(pathOrRelative: string): string {
+    const absolute = isAbsolute(pathOrRelative) ? pathOrRelative : resolve(this.root, pathOrRelative);
+    const rel = relative(this.root, absolute);
+    return isSafeRelativePath(rel) ? rel : absolute;
+  }
+
+  async read(relPath: string): Promise<VaultDocument | null> {
+    const absolute = this.absolute(relPath);
+    let text: string;
+    try {
+      text = await readFile(absolute, "utf8");
+    } catch {
+      return null;
+    }
+    return toDocument(relPath, text);
+  }
+
+  async exists(relPath: string): Promise<boolean> {
+    try {
+      await stat(this.absolute(relPath));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async listInbox(): Promise<string[]> {
+    const inbox = join(this.root, "inbox");
+    let entries;
+    try {
+      entries = await readdir(inbox, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    return entries
+      .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+      .map((entry) => join(inbox, entry.name))
+      .sort();
+  }
+
+  async snapshot(): Promise<VaultSnapshot> {
+    const documents = new Map<string, VaultDocument>();
+    for (const root of SCAN_ROOTS) {
+      for (const file of await listMarkdown(join(this.root, root))) {
+        const relPath = toPosix(relative(this.root, file));
+        const doc = toDocument(relPath, await readFile(file, "utf8"));
+        documents.set(relPath, doc);
+      }
+    }
+    const indexDoc = await this.read("index.md");
+    if (indexDoc) documents.set("index.md", indexDoc);
+
+    const sources: SourceEntity[] = [];
+    const knowledge: KnowledgeEntity[] = [];
+    const maps: MapEntity[] = [];
+
+    for (const doc of documents.values()) {
+      if (doc.parseError) continue;
+      if (doc.path.startsWith("sources/")) {
+        const partial = asPartialSource(doc);
+        if (partial) sources.push(partial);
+      } else if (doc.path.startsWith("wiki/")) {
+        const partial = asPartialKnowledge(doc);
+        if (partial) knowledge.push(partial);
+      } else if (doc.path.startsWith("maps/")) {
+        maps.push(asMap(doc));
+      }
+    }
+
+    return {
+      root: this.root,
+      sources: sources.sort((a, b) => a.id.localeCompare(b.id)),
+      knowledge: knowledge.sort((a, b) => a.id.localeCompare(b.id)),
+      maps: maps.sort((a, b) => a.path.localeCompare(b.path)),
+      documents,
+    };
+  }
+
+  async publish(changes: VaultChange[], options: PublishOptions = {}): Promise<void> {
+    for (const change of changes) {
+      const target = this.absolute(change.target);
+      if (options.backupDir) {
+        const backup = join(options.backupDir, change.target);
+        if (await this.exists(change.target)) {
+          await mkdir(dirname(backup), { recursive: true });
+          await copyFile(target, backup);
+        }
+      }
+      await writeFileAtomic(target, change.content);
+    }
+  }
+
+  async copyIntoVault(sourcePath: string, target: string): Promise<void> {
+    const absoluteTarget = this.absolute(target);
+    await mkdir(dirname(absoluteTarget), { recursive: true });
+    const temporary = `${absoluteTarget}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+    await copyFile(sourcePath, temporary);
+    await rename(temporary, absoluteTarget);
+  }
+
+  async remove(relPath: string): Promise<void> {
+    await rm(this.absolute(relPath), { force: true });
+  }
+}
+
+async function writeFileAtomic(target: string, content: string): Promise<void> {
+  await mkdir(dirname(target), { recursive: true });
+  const temporary = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  await writeFile(temporary, content, "utf8");
+  await rename(temporary, target);
+}
+
+async function listMarkdown(dir: string): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files: string[] = [];
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await listMarkdown(full)));
+    else if (entry.isFile() && entry.name.endsWith(".md")) files.push(full);
+  }
+  return files.sort();
+}
+
+function toDocument(relPath: string, text: string): VaultDocument {
+  const parsed = parseMarkdown(text);
+  const doc: VaultDocument = {
+    path: relPath,
+    frontmatter: parsed.frontmatter,
+    body: parsed.body,
+    hasFrontmatter: parsed.hasFrontmatter,
+  };
+  if (parsed.parseError) doc.parseError = parsed.parseError;
+  return doc;
+}
+
+function toPosix(path: string): string {
+  return path.split("\\").join("/");
+}
+
+function asPartialSource(doc: VaultDocument): SourceEntity | null {
+  const id = doc.frontmatter.id;
+  if (typeof id !== "string" || !isSourceId(id)) return null;
+  const originalFile = doc.frontmatter.original_file;
+  const originalPath =
+    typeof originalFile === "string" ? `sources/${id}/${originalFile}` : `sources/${id}`;
+  return {
+    id,
+    path: doc.path,
+    frontmatter: doc.frontmatter as unknown as SourceFrontmatter,
+    body: doc.body,
+    originalPath,
+  };
+}
+
+function asPartialKnowledge(doc: VaultDocument): KnowledgeEntity | null {
+  const id = doc.frontmatter.id;
+  if (typeof id !== "string" || !isKnowledgeId(id)) return null;
+  const type = doc.frontmatter.type;
+  if (!isKnowledgeType(type)) return null;
+  const entity: KnowledgeEntity = {
+    id,
+    path: doc.path,
+    frontmatter: doc.frontmatter as unknown as KnowledgeFrontmatter,
+    body: doc.body,
+  };
+  // Type is also encoded in the directory; callers rely on one of them only.
+  (entity.frontmatter as { type: KnowledgeType }).type = type;
+  return entity;
+}
+
+function asMap(doc: VaultDocument): MapEntity {
+  const name = doc.path.split("/").pop()?.replace(/\.md$/, "") ?? doc.path;
+  const heading = /^#\s+(.+)$/m.exec(doc.body)?.[1]?.trim();
+  return { name, path: doc.path, title: heading ?? name, body: doc.body };
+}

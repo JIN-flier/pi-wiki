@@ -1,0 +1,39 @@
+# Vault layout, stored data and rebuild rules.
+# Every path here is relative to the vault root (vault.root).
+vault:
+  root: .
+
+paths:
+  inbox: inbox
+  sources: sources
+  wiki: wiki
+  maps: maps
+  staging: .wiki/staging
+  transactions: .wiki/transactions
+
+index:
+  provider: qmd
+  database: .wiki/index.db
+
+retrieval:
+  # Retrievers are a registry: add an entry, keep the QueryService unchanged.
+  retrievers:
+    bm25:
+      enabled: true
+      provider: qmd
+      top_k: 20
+    wiki:
+      enabled: true
+      top_k: 20
+  fusion:
+    strategy: rrf
+    rrf_k: 60
+  fused_top_k: 10
+
+ingest:
+  max_lint_retries: 3
+  recover_incomplete_runs: true
+  keep_transactions: false
+
+schema:
+  version: 1

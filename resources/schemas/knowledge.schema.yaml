@@ -1,0 +1,49 @@
+version: 1
+kind: knowledge
+id_prefix: "kn-"
+description: "One structured note extracted from a source."
+types: [concept, method, topic, question]
+required:
+  - id
+  - type
+  - title
+  - summary
+  - created_at
+  - updated_at
+  - status
+fields:
+  id:
+    type: string
+    pattern: "^kn-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  type:
+    type: string
+    enum: [concept, method, topic, question]
+  title:
+    type: string
+    min_length: 1
+  aliases:
+    type: array
+    items: string
+  summary:
+    type: string
+    min_length: 1
+  source_refs:
+    type: array
+    items: string
+  related:
+    type: array
+    items: string
+  tags:
+    type: array
+    items: string
+  created_at:
+    type: string
+    format: date
+  updated_at:
+    type: string
+    format: date
+  status:
+    type: string
+    enum: [draft, published, archived]
+  schema_version:
+    type: number

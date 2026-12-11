@@ -1,0 +1,45 @@
+version: 1
+kind: source
+id_prefix: "src-"
+description: "One ingested document: provenance plus summary."
+required:
+  - id
+  - type
+  - title
+  - ingested_at
+  - original_file
+  - sha256
+  - status
+fields:
+  id:
+    type: string
+    pattern: "^src-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  type:
+    type: string
+    const: source
+  title:
+    type: string
+    min_length: 1
+  authors:
+    type: array
+    items: string
+  published_at:
+    type: string
+    format: date
+  ingested_at:
+    type: string
+    format: date
+  original_file:
+    type: string
+    min_length: 1
+  sha256:
+    type: string
+    pattern: "^[0-9a-f]{64}$"
+  tags:
+    type: array
+    items: string
+  status:
+    type: string
+    enum: [draft, published, archived]
+  schema_version:
+    type: number

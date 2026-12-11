@@ -1,0 +1,36 @@
+{
+  "name": "pi-wiki",
+  "version": "0.1.0",
+  "description": "LLM-Wiki: Markdown-first personal knowledge base for Pi (ingest, lint, hybrid retrieval)",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "wiki",
+    "knowledge-base"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "lint:vault": "node scripts/lint-vault.ts",
+    "rebuild:index": "node scripts/rebuild-index.ts"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.9.1",
+    "@types/node": "^26.6.12",
+    "typebox": "^1.4.9",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,145 @@
+# pi-wiki
+
+A Markdown-first personal knowledge base for Pi. Ingest one document at a time,
+extract structured knowledge, publish it through a recoverable commit, and answer
+questions from hybrid retrieval.
+
+Markdown is the only source of truth. The manifest and the SQLite index are
+derived and rebuildable.
+
+## Quick start
+
+```bash
+pi install ./            # or: pi -e ./index.ts
+```
+
+Then, inside a vault (this repository is one):
+
+```bash
+/wiki-ingest inbox/paper.pdf     # or omit the path to take the oldest inbox file
+/wiki-query "How does neural relational inference work?"
+npm test                          # 21 tests over ingest, lint, recovery, retrieval
+npm run lint:vault                # vault-wide deterministic check, exit 1 on errors
+npm run rebuild:index             # rebuild the SQLite index from Markdown
+```
+
+Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
+(`pi --approve`, or `/trust` once). `pi -e ./index.ts` needs neither.
+
+## Vault layout
+
+```text
+index.md                      entry point, links only
+inbox/                        unprocessed input documents
+sources/src-<uuidv7>/         <id>.md plus the stored original
+wiki/{concepts,methods,topics,questions}/kn-<uuidv7>.md
+maps/<Topic>.md               MOC pages
+.wiki/config.yaml             configuration
+.wiki/manifest.json           id → path plus source hashes (rebuildable)
+.wiki/index.db                SQLite FTS5 index (rebuildable)
+.wiki/staging/ingest-<run>/   candidates, change-manifest.json, state.json
+.wiki/transactions/<run>/     journal.json plus backups
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/wiki-ingest [path]` | `IngestService.prepare`, then hands the semantic work to the `wiki-ingest` skill in a new turn |
+| `/wiki-query <question> [--top-k N]` | Runs enabled retrievers, fuses with RRF, builds cited context, asks the agent to answer from it |
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `wiki_allocate_id` | Reserve a knowledge id and target path before the note exists |
+| `wiki_stage_write` | Write one candidate into the active staging run |
+| `wiki_stage_read` / `wiki_stage_list` | Read back candidates |
+| `wiki_search` | Hybrid search over published knowledge, used for merge decisions |
+| `wiki_read` | Read one published entity, frontmatter included |
+| `wiki_lint` | Deterministic checks, `scope: staged` or `vault` |
+| `wiki_commit` | Re-runs lint, then publishes, updates manifest, syncs index, clears inbox |
+| `wiki_abandon` | Discard a run that will not be committed |
+| `wiki_index` | `sync` or `rebuild` the index |
+
+## Architecture
+
+```text
+index.ts                        registers commands and tools
+commands/                       argument parsing, kickoff prompts
+skills/wiki-ingest/SKILL.md     semantic workflow for the model
+tools/                          agent tools over application services
+core/application/               ingest, lint, index, query, context
+core/domain/                    ids, paths, entities, retrieval contracts
+core/ports/                     vault, workspace, manifest, journal, retriever, fusion, indexer
+core/adapters/                  Markdown vault, staging, JSON manifest and journal,
+                                SQLite FTS5 index, BM25 and wiki retrievers, RRF
+core/bootstrap/                 config loading and dependency wiring
+resources/schemas/              authoritative source and knowledge schemas
+```
+
+Ingest flow: prepare (hash, duplicate check, staging run, ids) → stage (candidates
+only in staging) → validate (`wiki_lint`) → commit (journal, publish, manifest,
+index, inbox) → recover on the next run if a crash interrupted it.
+
+Query flow: enabled retrievers in parallel → `FusionStrategy` (RRF) → `ContextBuilder`
+reads full entities by id → agent answers with `[[kn-…]]` / `[[src-…]]` citations.
+
+Core never imports Pi or the model API. Dependency wiring lives in
+`core/bootstrap/create-services.ts`.
+
+## Guarantees and how they are enforced
+
+- **Staging is not the vault.** Staged candidates live under `.wiki/staging/` and
+  never enter the index. Commit is the only writer of `sources/`, `wiki/`, `maps/`.
+- **Recoverable commit.** Every commit writes a journal with backups before it
+  touches a file, and applies each file through a temporary file plus rename.
+  Recovery rolls forward when candidates still exist, rolls back when they do not.
+- **Identity is stable.** Ids are UUIDv7 with `src-` / `kn-` prefixes and never
+  derive from titles. Paths are derived from ids in one place (`core/domain/identity.ts`).
+- **Rebuildable derivations.** `manifest.json` is rebuilt from published Markdown;
+  `index.db` is rebuilt from published Markdown (`npm run rebuild:index`). Neither
+  may hold content the vault does not.
+- **Deterministic gate.** `wiki_lint` runs no model, writes nothing, and reports
+  `code`, `file`, `field`, `message`, `suggestion`. Commit refuses on any error.
+- **Bounded retrieval.** The wiki retriever caps depth and node count; RRF merges
+  ranks so BM25 and graph scores never need a shared scale.
+
+## Configuration
+
+`.wiki/config.yaml` controls paths, retrievers (`enabled`, `top_k`), fusion
+(`rrf_k`, `fused_top_k`), ingest limits, and the schema version. Defaults live in
+`core/bootstrap/create-services.ts`; a missing config file is valid.
+
+## Verification status
+
+Proven by running:
+
+- `npm test` — 23 tests: ingest end-to-end, duplicate detection, lint failure
+  blocks commit, staged isolation, retry/lint reporting, crash roll-forward,
+  rollback, manifest rebuild, vault lint (hash, original, duplicate id, manifest,
+  dangling link), staging workspace behaviour, BM25 + wiki retrieval and RRF,
+  adding or disabling a retriever, index sync after rename/delete, uuidv7 and
+  frontmatter round-trip, and the tool layer driving a full ingest (stage →
+  lint → commit → query prompt) with a fake extension API.
+- `pi --mode rpc` with this package loaded: `/wiki-ingest`, `/wiki-query`, and
+  `skill:wiki-ingest` are registered; all nine `wiki_*` tools appear in
+  `pi.getAllTools()`.
+
+Not proven in this environment: model-facing ingest quality (extraction and merge
+judgement) and answer quality, because no provider credentials are configured.
+The pipeline those depend on is covered by the tests, which drive the real
+services with hand-written candidates in place of model output.
+
+## Deviations from INTENT.md
+
+- `commands/wiki-ingest.md` and `commands/wiki-query.md` are TypeScript modules
+  (`commands/*.ts`) registered in `index.ts`. Prompt templates cannot call Core, and
+  §10.1 requires `index.ts` to register the commands.
+- The `qmd` provider is implemented as SQLite FTS5 with `bm25()`, the same ranking
+  substrate, through `node:sqlite`. No external CLI, server, or network dependency;
+  the `Indexer`/`Retriever` ports are unchanged, so a different engine plugs in
+  without touching `QueryService`.
+- `tools/` holds `wiki-lint.ts` plus `wiki-staging.ts` for the ingest-facing tools,
+  rather than one file per tool.
+- Identity also owns path conventions, so the vault, staging and lint cannot drift.
