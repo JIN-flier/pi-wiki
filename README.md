@@ -45,13 +45,15 @@ hashes, rebuildable), `.wiki/ingest-ledger.json` (failure attempts per source
 hash, the one piece of metadata Markdown cannot rebuild), `.wiki/index.db`
 (SQLite FTS5, rebuildable),
 `.wiki/staging/ingest-<run>/` (candidates, change-manifest.json, state.json) and
-`.wiki/transactions/<run>/` (journal.json plus backups). All of them are ignored
-by the template `.gitignore`.
+`.wiki/transactions/<run>/` (journal.json plus backups). The template
+`.gitignore` ignores `index.db`, `staging/` and `transactions/`; the manifest and
+the ledger are tracked, so a clone keeps its retry state.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
+| `/wiki-init` | Takes no arguments. Copies `template/` into the current directory, in place, and calls no model. A directory that is not empty is refused with the blocking entries named and nothing written; an existing complete vault is reported and left alone |
 | `/wiki-ingest` | Takes no arguments. `IngestService.prepareNext` opens a run for the next new inbox file and hands it to the `wiki-ingest` skill; the skill calls `wiki_ingest_next` until Core reports `done` |
 | `/wiki-query <question> [--top-k N]` | Runs enabled retrievers, fuses with RRF, builds cited context, asks the agent to answer from it |
 
@@ -77,7 +79,7 @@ index.ts                        registers commands and tools
 commands/                       argument parsing, kickoff prompts
 skills/wiki-ingest/SKILL.md     semantic workflow for the model
 tools/                          agent tools over application services
-core/application/               ingest, lint, index, query, context
+core/application/               init, ingest, lint, index, query, context
 core/domain/                    ids, paths, entities, retrieval contracts
 core/ports/                     vault, workspace, manifest, journal, retriever, fusion, indexer
 core/adapters/                  Markdown vault, staging, JSON manifest and journal,
@@ -99,9 +101,13 @@ Core never imports Pi or the model API. Dependency wiring lives in
 ## Guarantees and how they are enforced
 
 - **Code and vault are separate.** The package ships the vault as `template/`;
-  `scripts/init-vault.ts` copies it and refuses to overwrite a non-empty
-  directory. Nothing in the package writes into a knowledge base except through
-  the configured commands.
+  `core/application/init-service.ts` copies it and refuses to overwrite a
+  non-empty directory. Two entry points — `/wiki-init` and
+  `scripts/init-vault.ts` — are adapters over that one writer, so the policy, the
+  copied set and the message cannot drift. Runtime state (`index.db`, manifest,
+  ledger, staging, transactions) is never copied, so initialising from a working
+  tree cannot ship a stale index. Nothing in the package writes into a knowledge
+  base except through the configured commands.
 - **Staging is not the vault.** Staged candidates live under `.wiki/staging/` and
   never enter the index. Commit is the only writer of `sources/`, `wiki/`, `maps/`.
 - **Recoverable commit.** Every commit writes a journal with backups before it
@@ -127,7 +133,7 @@ Core never imports Pi or the model API. Dependency wiring lives in
 
 Proven by running:
 
-- `npm test` — 39 tests: ingest end-to-end, queue planning, a batch run over four
+- `npm test` — 53 tests: ingest end-to-end, queue planning, a batch run over four
   inbox files, duplicate detection, lint failure
   blocks commit, staged isolation, retry/lint reporting, crash roll-forward,
   rollback, manifest rebuild, vault lint (hash, original, duplicate id, manifest,
@@ -136,9 +142,23 @@ Proven by running:
   frontmatter round-trip, the tool layer driving a full ingest (stage → lint →
   commit → query prompt) with a fake extension API, and a copied template that
   lints clean and commits an ingest in a scratch directory.
-- `pi --mode rpc` with this package loaded: `/wiki-ingest`, `/wiki-query`, and
-  `skill:wiki-ingest` are registered; all ten `wiki_*` tools appear in
-  `pi.getAllTools()`.
+- `/wiki-init` coverage: initialises in place through the registered command with
+  no user message sent; the landed file set equals the shipped template with no
+  runtime state; derived files present in a template working tree are skipped; a
+  git repository, a `.DS_Store`, a README and a half-initialised directory are
+  each refused with the blocking entries named and no `.wiki/` residue; a second
+  run reports the vault and rewrites nothing (mtimes unchanged); a copy that fails
+  on an unreadable file leaves the directory empty and a retry succeeds; the
+  command and the CLI script produce identical directories and identical refusal
+  messages; the copy passes `lint-vault.ts` in a separate process and commits a
+  real ingest.
+- `pi --mode rpc` with this package loaded: `/wiki-init`, `/wiki-ingest`,
+  `/wiki-query`, and `skill:wiki-ingest` are registered; all ten `wiki_*` tools
+  appear in `pi.getAllTools()`. `/wiki-init` was executed in RPC mode with no
+  model configured (only the "No models available" warning): it emitted its
+  notify, returned `disposition: "handled"`, started no agent turn, and the
+  directory held the initialised vault afterwards. `get_commands` alone writes
+  nothing, because the command builds no service container before the copy.
 
 Not proven in this environment: model-facing ingest quality (extraction and merge
 judgement) and answer quality, because no provider credentials are configured.
@@ -160,3 +180,10 @@ services with hand-written candidates in place of model output.
 - Vault files live in `template/`, not at the package root as §3 draws them. The
   split is the point: a knowledge base is initialized by copying `template/`, and
   the package repo keeps no knowledge of its own.
+- `/wiki-init` is a third extension command over Core
+  (`core/application/init-service.ts`), for the same reasons as the other two. It
+  deliberately takes no `--force`: initialising into a directory that already
+  holds files would overwrite an `index.md` and cannot be rolled back, so the
+  writer only ever copies into an empty directory. Runtime state is excluded from
+  the copy (`DERIVED_VAULT_PATHS`) instead of trusting the template working tree,
+  because running Pi inside this package writes `template/.wiki/index.db`.

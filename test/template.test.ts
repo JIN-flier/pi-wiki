@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { createServices, resolveVaultRoot, TEMPLATE_ROOT } from "../core/bootstrap/create-services.ts";
-import { initVault } from "../scripts/init-vault.ts";
+import { initialiseVault } from "../core/application/init-service.ts";
 import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
 
 const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
@@ -31,7 +31,8 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
   const scratch = await mkdtemp(join(tmpdir(), "pi-wiki-init-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const target = join(scratch, "my-knowledge-base");
-  const created = await initVault(target);
+  const created = await initialiseVault(target, { templateRoot: TEMPLATE_ROOT });
+  assert.equal(created.kind, "initialised");
   assert.deepEqual(created.entries, [".gitignore", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
 
   const services = await createServices({ root: target });
@@ -80,11 +81,10 @@ test("init refuses a non-empty directory and the template itself", async (t) => 
   t.after(() => rm(scratch, { recursive: true, force: true }));
   await writeFile(join(scratch, "keep.txt"), "x", "utf8");
 
-  await assert.rejects(() => initVault(scratch), /not empty/);
+  const refused = await initialiseVault(scratch, { templateRoot: TEMPLATE_ROOT });
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(refused.kind === "refused" ? refused.blocking : [], ["keep.txt"]);
   assert.deepEqual(await readdir(scratch), ["keep.txt"]);
 
-  await initVault(scratch, { force: true });
-  assert.ok((await readdir(scratch)).includes("index.md"));
-
-  await assert.rejects(() => initVault(TEMPLATE_ROOT), /shipped template/);
+  await assert.rejects(() => initialiseVault(TEMPLATE_ROOT, { templateRoot: TEMPLATE_ROOT }), /shipped template/);
 });

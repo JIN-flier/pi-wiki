@@ -6,48 +6,8 @@ import { registerQueryCommand } from "../commands/wiki-query.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
 import { registerLintTool } from "../tools/wiki-lint.ts";
 import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts";
-
-interface FakeTool {
-  name: string;
-  execute(
-    id: string,
-    params: Record<string, unknown>,
-    signal: undefined,
-    onUpdate: undefined,
-    ctx: { cwd: string; hasUI: boolean },
-  ): Promise<{ content: Array<{ text: string }>; details: unknown; isError?: boolean }>;
-}
-
-function fakePi(): {
-  pi: Record<string, unknown>;
-  tools: Map<string, FakeTool>;
-  commands: Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>;
-  sent: string[];
-} {
-  const tools = new Map<string, FakeTool>();
-  const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-  const sent: string[] = [];
-  const pi = {
-    registerTool: (definition: FakeTool) => tools.set(definition.name, definition),
-    registerCommand: (name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) =>
-      commands.set(name, options),
-    on: () => undefined,
-    sendUserMessage: async (text: string) => {
-      sent.push(text);
-    },
-  };
-  return { pi, tools, commands, sent };
-}
-
-function commandContext(root: string): unknown {
-  return {
-    cwd: root,
-    hasUI: false,
-    ui: { notify: () => undefined },
-  };
-}
-
-const toolContext = (root: string) => ({ cwd: root, hasUI: false });
+import { commandContext, fakePi, toolContext } from "./helpers/pi.ts";
+import { registerInitCommand } from "../commands/wiki-init.ts";
 
 test("commands and tools register, and the ingest path works through the tool layer", async (t) => {
   const vault = await makeVault();
@@ -57,11 +17,12 @@ test("commands and tools register, and the ingest path works through the tool la
 
   const { pi, tools, commands, sent } = fakePi();
   registerIngestCommand(pi as never, cache);
+  registerInitCommand(pi as never);
   registerQueryCommand(pi as never, cache);
   registerLintTool(pi as never, cache);
   registerStagingTools(pi as never, cache);
 
-  assert.deepEqual([...commands.keys()].sort(), ["wiki-ingest", "wiki-query"]);
+  assert.deepEqual([...commands.keys()].sort(), ["wiki-ingest", "wiki-init", "wiki-query"]);
   assert.deepEqual(
     [...tools.keys()].sort(),
     [
