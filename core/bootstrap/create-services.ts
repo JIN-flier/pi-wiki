@@ -4,7 +4,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MarkdownVault } from "../adapters/markdown/markdown-vault.ts";
@@ -89,19 +89,32 @@ export interface WikiServices {
   close(): void;
 }
 
-const EXTENSION_ROOT = resolve(dirname(import.meta.dirname), "..", "..");
+const PACKAGE_ROOT = resolve(import.meta.dirname, "..", "..");
 
-/** The vault is the current project when it looks like one, else this package. */
+/** Vault skeleton shipped with the package. A new knowledge base is a copy of it. */
+export const TEMPLATE_ROOT = join(PACKAGE_ROOT, "template");
+
+/**
+ * A vault is a directory with `.wiki/config.yaml`.
+ * Explicit root wins, then PI_WIKI_ROOT, then the current project. Inside this
+ * package there is no vault of its own, so the shipped template is the default.
+ */
 export function resolveVaultRoot(cwd: string, override?: string): string {
   if (override) return resolve(override);
-  if (process.env.PI_WIKI_ROOT) return resolve(process.env.PI_WIKI_ROOT);
+  const fromEnv = process.env.PI_WIKI_ROOT;
+  if (fromEnv) return resolve(fromEnv);
   if (looksLikeVault(cwd)) return resolve(cwd);
-  if (looksLikeVault(EXTENSION_ROOT)) return EXTENSION_ROOT;
+  if (isInside(PACKAGE_ROOT, cwd) && looksLikeVault(TEMPLATE_ROOT)) return TEMPLATE_ROOT;
   return resolve(cwd);
 }
 
 function looksLikeVault(root: string): boolean {
-  return existsSync(join(root, ".wiki"));
+  return existsSync(join(root, ".wiki", "config.yaml"));
+}
+
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(parent, resolve(child));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 export async function loadConfig(root: string): Promise<WikiConfig> {

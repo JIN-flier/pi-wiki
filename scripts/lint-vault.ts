@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 /**
- * Vault-wide lint from the terminal: `npm run lint:vault`.
+ * Vault-wide lint from the terminal.
+ *
+ *   npm run lint:vault -- /path/to/vault
+ *
  * Exit code 1 means the published vault is inconsistent.
  */
 import { createServices } from "../core/bootstrap/create-services.ts";
 
-const services = await createServices({});
+const services = await createServices({ root: process.argv[2] });
 try {
   const report = await services.lintService.lint({ scope: "vault" });
   console.log(

@@ -17,9 +17,3 @@ build/
 
 *.log
 .DS_Store
-
-# pi-wiki: rebuildable index, staging and commit journals
-.wiki/index.db
-.wiki/index.db-*
-.wiki/staging/
-.wiki/transactions/

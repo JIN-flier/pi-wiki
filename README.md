@@ -26,20 +26,25 @@ npm run rebuild:index             # rebuild the SQLite index from Markdown
 Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 (`pi --approve`, or `/trust` once). `pi -e ./index.ts` needs neither.
 
-## Vault layout
+## Repository layout
 
 ```text
-index.md                      entry point, links only
-inbox/                        unprocessed input documents
-sources/src-<uuidv7>/         <id>.md plus the stored original
-wiki/{concepts,methods,topics,questions}/kn-<uuidv7>.md
-maps/<Topic>.md               MOC pages
-.wiki/config.yaml             configuration
-.wiki/manifest.json           id → path plus source hashes (rebuildable)
-.wiki/index.db                SQLite FTS5 index (rebuildable)
-.wiki/staging/ingest-<run>/   candidates, change-manifest.json, state.json
-.wiki/transactions/<run>/     journal.json plus backups
+index.ts, commands/, core/, tools/, skills/, resources/, scripts/, test/
+template/                     the vault skeleton, copied to start a knowledge base
+  index.md                    entry point, links only
+  inbox/                      unprocessed input documents
+  sources/src-<uuidv7>/       <id>.md plus the stored original
+  wiki/{concepts,methods,topics,questions}/kn-<uuidv7>.md
+  maps/<Topic>.md             MOC pages
+  .wiki/config.yaml           configuration
+  .gitignore                  ignores index.db, staging and transactions
 ```
+
+At runtime a vault also holds `.wiki/manifest.json` (id to path plus source
+hashes, rebuildable), `.wiki/index.db` (SQLite FTS5, rebuildable),
+`.wiki/staging/ingest-<run>/` (candidates, change-manifest.json, state.json) and
+`.wiki/transactions/<run>/` (journal.json plus backups). All of them are ignored
+by the template `.gitignore`.
 
 ## Commands
 
@@ -90,6 +95,10 @@ Core never imports Pi or the model API. Dependency wiring lives in
 
 ## Guarantees and how they are enforced
 
+- **Code and vault are separate.** The package ships the vault as `template/`;
+  `scripts/init-vault.ts` copies it and refuses to overwrite a non-empty
+  directory. Nothing in the package writes into a knowledge base except through
+  the configured commands.
 - **Staging is not the vault.** Staged candidates live under `.wiki/staging/` and
   never enter the index. Commit is the only writer of `sources/`, `wiki/`, `maps/`.
 - **Recoverable commit.** Every commit writes a journal with backups before it
@@ -115,13 +124,14 @@ Core never imports Pi or the model API. Dependency wiring lives in
 
 Proven by running:
 
-- `npm test` — 23 tests: ingest end-to-end, duplicate detection, lint failure
+- `npm test` — 27 tests: ingest end-to-end, duplicate detection, lint failure
   blocks commit, staged isolation, retry/lint reporting, crash roll-forward,
   rollback, manifest rebuild, vault lint (hash, original, duplicate id, manifest,
   dangling link), staging workspace behaviour, BM25 + wiki retrieval and RRF,
   adding or disabling a retriever, index sync after rename/delete, uuidv7 and
-  frontmatter round-trip, and the tool layer driving a full ingest (stage →
-  lint → commit → query prompt) with a fake extension API.
+  frontmatter round-trip, the tool layer driving a full ingest (stage → lint →
+  commit → query prompt) with a fake extension API, and a copied template that
+  lints clean and commits an ingest in a scratch directory.
 - `pi --mode rpc` with this package loaded: `/wiki-ingest`, `/wiki-query`, and
   `skill:wiki-ingest` are registered; all nine `wiki_*` tools appear in
   `pi.getAllTools()`.
@@ -143,3 +153,6 @@ services with hand-written candidates in place of model output.
 - `tools/` holds `wiki-lint.ts` plus `wiki-staging.ts` for the ingest-facing tools,
   rather than one file per tool.
 - Identity also owns path conventions, so the vault, staging and lint cannot drift.
+- Vault files live in `template/`, not at the package root as §3 draws them. The
+  split is the point: a knowledge base is initialized by copying `template/`, and
+  the package repo keeps no knowledge of its own.
