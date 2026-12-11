@@ -32,6 +32,7 @@ retrieval:
 
 ingest:
   max_lint_retries: 3
+  max_attempts: 2
   recover_incomplete_runs: true
   keep_transactions: false
 

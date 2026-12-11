@@ -82,6 +82,7 @@ export class MarkdownVault implements VaultRepository {
     for (const root of SCAN_ROOTS) {
       for (const file of await listMarkdown(join(this.root, root))) {
         const relPath = toPosix(relative(this.root, file));
+        if (root === "sources" && !isSourceNotePath(relPath)) continue;
         const doc = toDocument(relPath, await readFile(file, "utf8"));
         documents.set(relPath, doc);
       }
@@ -179,6 +180,16 @@ function toDocument(relPath: string, text: string): VaultDocument {
 
 function toPosix(path: string): string {
   return path.split("\\").join("/");
+}
+
+/**
+ * `sources/<id>/` holds the note `<id>.md` next to the stored original. Only the
+ * note is a vault document: a Markdown original has no frontmatter and would be
+ * reported as a broken source note by vault lint.
+ */
+function isSourceNotePath(relPath: string): boolean {
+  const segments = relPath.split("/");
+  return segments.length === 3 && segments[0] === "sources" && segments[2] === `${segments[1]}.md`;
 }
 
 function asPartialSource(doc: VaultDocument): SourceEntity | null {

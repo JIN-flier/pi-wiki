@@ -1,6 +1,7 @@
 /**
- * `/wiki-ingest [file_path]` — open a staging run and hand the semantic work to
- * the ingest skill. Core owns identity, staging, validation and publication.
+ * `/wiki-ingest` — hand the semantic work to the ingest skill, one new inbox
+ * file at a time. Core owns the queue, identity, staging, validation and
+ * publication; the skill calls `wiki_ingest_next` to advance the batch.
  */
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -11,7 +12,7 @@ const SKILL_PATH = join(dirname(import.meta.dirname), "..", "skills", "wiki-inge
 
 export function registerIngestCommand(pi: ExtensionAPI, cache: ServiceCache): void {
   pi.registerCommand("wiki-ingest", {
-    description: "Ingest one document into the wiki (staging, lint, recoverable commit)",
+    description: "Ingest every new inbox document into the wiki (staging, lint, recoverable commit)",
     handler: async (args, ctx) => handle(pi, cache, args, ctx),
   });
 }
@@ -22,15 +23,20 @@ async function handle(
   args: string,
   ctx: ExtensionCommandContext,
 ): Promise<void> {
+  // The path argument is gone. Say so instead of silently ingesting something else.
+  if (args.trim()) {
+    notify(ctx, "/wiki-ingest takes no arguments; it works through every new inbox file in order", "warning");
+    return;
+  }
   const services = await cache.get(ctx);
-  const input = args.trim().replace(/^["']|["']$/g, "");
-  const outcome = await services.ingestService.prepare(input || undefined);
+  const outcome = await services.ingestService.prepareNext();
 
-  if (outcome.kind === "duplicate") {
+  if (outcome.kind === "empty") {
+    const { already_ingested, quarantined, unreadable } = outcome.plan;
     notify(
       ctx,
-      `Already ingested: ${outcome.existing.id} (${outcome.existing.path}). Nothing staged.`,
-      "warning",
+      `Nothing new in inbox/ (${already_ingested} already ingested, ${quarantined} quarantined, ${unreadable} unreadable)`,
+      unreadable > 0 ? "warning" : "info",
     );
     return;
   }
@@ -52,8 +58,9 @@ function kickoff(run: PreparedRun, stagingRoot: string, schemaVersion: number): 
     `sha256: ${run.input_sha256}`,
     `staging: ${join(stagingRoot, `ingest-${run.run_id}`)}`,
     `schema_version: ${schemaVersion}`,
+    `remaining: ${run.remaining}`,
     ``,
-    `Work only through these tools: wiki_search, wiki_read, wiki_stage_write, wiki_stage_read, wiki_stage_list, wiki_lint, wiki_commit.`,
+    `Work only through these tools: wiki_search, wiki_read, wiki_stage_write, wiki_stage_read, wiki_stage_list, wiki_lint, wiki_commit, wiki_ingest_next.`,
     `Do not edit published files, .wiki/manifest.json or .wiki/index.db directly. Do not invent ids.`,
     ``,
     `Order of work:`,
@@ -63,7 +70,8 @@ function kickoff(run: PreparedRun, stagingRoot: string, schemaVersion: number): 
     `4. Update or create the map and index.md only when the new knowledge needs navigation.`,
     `5. Call wiki_lint with scope staged, fix every reported error in staging, and repeat until it passes.`,
     `6. Call wiki_commit. It re-runs lint and publishes only on a pass.`,
-    `7. Report: source id, knowledge created or updated (id + title), and anything you deliberately left out.`,
+    `7. After wiki_commit succeeds, call wiki_ingest_next and repeat this order for the file it returns until it reports done.`,
+    `8. Report: source id, knowledge created or updated (id + title), and anything you deliberately left out.`,
   ].join("\n");
 }
 

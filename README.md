@@ -16,9 +16,9 @@ pi install ./            # or: pi -e ./index.ts
 Then, inside a vault (this repository is one):
 
 ```bash
-/wiki-ingest inbox/paper.pdf     # or omit the path to take the oldest inbox file
+/wiki-ingest                      # ingests every new inbox file, one skill turn each
 /wiki-query "How does neural relational inference work?"
-npm test                          # 21 tests over ingest, lint, recovery, retrieval
+npm test                          # 39 tests over ingest, lint, recovery, retrieval
 npm run lint:vault                # vault-wide deterministic check, exit 1 on errors
 npm run rebuild:index             # rebuild the SQLite index from Markdown
 ```
@@ -32,7 +32,7 @@ Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 index.ts, commands/, core/, tools/, skills/, resources/, scripts/, test/
 template/                     the vault skeleton, copied to start a knowledge base
   index.md                    entry point, links only
-  inbox/                      unprocessed input documents
+  inbox/                      input documents, kept in place after ingest
   sources/src-<uuidv7>/       <id>.md plus the stored original
   wiki/{concepts,methods,topics,questions}/kn-<uuidv7>.md
   maps/<Topic>.md             MOC pages
@@ -41,7 +41,9 @@ template/                     the vault skeleton, copied to start a knowledge ba
 ```
 
 At runtime a vault also holds `.wiki/manifest.json` (id to path plus source
-hashes, rebuildable), `.wiki/index.db` (SQLite FTS5, rebuildable),
+hashes, rebuildable), `.wiki/ingest-ledger.json` (failure attempts per source
+hash, the one piece of metadata Markdown cannot rebuild), `.wiki/index.db`
+(SQLite FTS5, rebuildable),
 `.wiki/staging/ingest-<run>/` (candidates, change-manifest.json, state.json) and
 `.wiki/transactions/<run>/` (journal.json plus backups). All of them are ignored
 by the template `.gitignore`.
@@ -50,7 +52,7 @@ by the template `.gitignore`.
 
 | Command | What it does |
 |---|---|
-| `/wiki-ingest [path]` | `IngestService.prepare`, then hands the semantic work to the `wiki-ingest` skill in a new turn |
+| `/wiki-ingest` | Takes no arguments. `IngestService.prepareNext` opens a run for the next new inbox file and hands it to the `wiki-ingest` skill; the skill calls `wiki_ingest_next` until Core reports `done` |
 | `/wiki-query <question> [--top-k N]` | Runs enabled retrievers, fuses with RRF, builds cited context, asks the agent to answer from it |
 
 ## Tools
@@ -63,7 +65,8 @@ by the template `.gitignore`.
 | `wiki_search` | Hybrid search over published knowledge, used for merge decisions |
 | `wiki_read` | Read one published entity, frontmatter included |
 | `wiki_lint` | Deterministic checks, `scope: staged` or `vault` |
-| `wiki_commit` | Re-runs lint, then publishes, updates manifest, syncs index, clears inbox |
+| `wiki_ingest_next` | Open the next new inbox file, or report `done` |
+| `wiki_commit` | Re-runs lint, then publishes, updates manifest, syncs index; leaves the inbox file untouched |
 | `wiki_abandon` | Discard a run that will not be committed |
 | `wiki_index` | `sync` or `rebuild` the index |
 
@@ -124,7 +127,8 @@ Core never imports Pi or the model API. Dependency wiring lives in
 
 Proven by running:
 
-- `npm test` — 27 tests: ingest end-to-end, duplicate detection, lint failure
+- `npm test` — 39 tests: ingest end-to-end, queue planning, a batch run over four
+  inbox files, duplicate detection, lint failure
   blocks commit, staged isolation, retry/lint reporting, crash roll-forward,
   rollback, manifest rebuild, vault lint (hash, original, duplicate id, manifest,
   dangling link), staging workspace behaviour, BM25 + wiki retrieval and RRF,
@@ -133,7 +137,7 @@ Proven by running:
   commit → query prompt) with a fake extension API, and a copied template that
   lints clean and commits an ingest in a scratch directory.
 - `pi --mode rpc` with this package loaded: `/wiki-ingest`, `/wiki-query`, and
-  `skill:wiki-ingest` are registered; all nine `wiki_*` tools appear in
+  `skill:wiki-ingest` are registered; all ten `wiki_*` tools appear in
   `pi.getAllTools()`.
 
 Not proven in this environment: model-facing ingest quality (extraction and merge

@@ -45,8 +45,25 @@ publishes, and it refuses unless lint passes.
    `HASH_MISMATCH` when the sha256 was retyped instead of copied.
 7. **Commit.** Call `wiki_commit`. On a lint failure it publishes nothing; fix
    and retry. The configured limit (default 3) caps lint rounds. When it is
-   reached the run is marked failed and staging is kept: stop, report the errors,
-   and let the operator decide between `wiki_abandon` and a fresh `/wiki-ingest`.
+   reached the run is marked failed: stop this file and let Core decide what
+   happens next via `wiki_ingest_next`.
+
+## Batch
+
+One `/wiki-ingest` call covers the whole inbox, one file at a time. Core hands
+you a single file; when `wiki_commit` succeeds, call `wiki_ingest_next`. That
+tool returns the next new file, or `done` when the inbox has nothing left.
+
+The `remaining` count in each identity block says how many files Core will still
+offer, so you can stop between files if the operator asks.
+
+Each file it returns is a fresh unit: read that document, search for its own
+subjects, and do not carry facts, ids or subjects over from the previous file.
+When `wiki_ingest_next` reports `done`, write the batch report.
+
+A file that fails lint twice is quarantined by Core and skipped from then on.
+Core never deletes or moves the inbox file: the inbox is a log of what was
+imported, and the source copy is what proves it.
 
 ## Hard rules
 

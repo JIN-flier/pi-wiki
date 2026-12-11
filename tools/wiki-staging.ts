@@ -5,10 +5,12 @@
  * Staging tools can only reach the run directory; publication is a separate
  * tool that re-runs lint before it writes anything.
  */
+import { join } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ServiceCache } from "../core/bootstrap/create-services.ts";
 import type { ChangeAction, ChangeKind } from "../core/ports/ingest-workspace.ts";
+import type { PreparedRun } from "../core/application/ingest-service.ts";
 import type { KnowledgeType } from "../core/domain/knowledge.ts";
 import { isKnowledgeType } from "../core/domain/knowledge.ts";
 import { renderMarkdown } from "../core/adapters/validation/frontmatter.ts";
@@ -63,6 +65,39 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
         `staged_path: ${change.staged_path}`,
       ].filter((line): line is string => line !== undefined);
       return { content: [{ type: "text", text: lines.join("\n") }], details: { change } };
+    },
+  });
+
+  pi.registerTool({
+    name: "wiki_ingest_next",
+    label: "Wiki Ingest Next",
+    description:
+      "Advance the inbox batch: open a fresh staging run for the next new inbox file, or report that the batch is done. Call it after every successful wiki_commit.",
+    promptSnippet: "wiki_ingest_next offers the next new inbox file once a commit has succeeded",
+    promptGuidelines: [
+      "Call wiki_ingest_next after wiki_commit succeeds, and repeat until it reports done.",
+      "Treat every file wiki_ingest_next returns as a fresh unit: re-read the document and carry no facts, ids or subjects over from the previous file.",
+    ],
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+      const services = await cache.get(ctx);
+      const outcome = await services.ingestService.prepareNext();
+      if (outcome.kind === "empty") {
+        const { already_ingested, quarantined, unreadable } = outcome.plan;
+        return {
+          content: [
+            {
+              type: "text",
+              text: `done: no new inbox files (${already_ingested} already ingested, ${quarantined} quarantined, ${unreadable} unreadable)`,
+            },
+          ],
+          details: { plan: outcome.plan },
+        };
+      }
+      return {
+        content: [{ type: "text", text: identityBlock(outcome, services.stagingRoot) }],
+        details: outcome,
+      };
     },
   });
 
@@ -182,11 +217,12 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_commit",
     label: "Wiki Commit",
     description:
-      "Validate the staged run and, only when lint passes, publish it: write files, copy the original, update the manifest, sync the index and remove the inbox input. On lint errors it publishes nothing and returns the report.",
+      "Validate the staged run and, only when lint passes, publish it: write files, copy the original, update the manifest and sync the index. The inbox file is left untouched. On lint errors it publishes nothing and returns the report.",
     promptSnippet: "wiki_commit publishes a staged ingest run after lint passes",
     promptGuidelines: [
       "Use wiki_commit only after wiki_lint reports PASS on the staged run.",
       "When wiki_commit returns lint errors, fix the staged candidates with wiki_stage_write and try again.",
+      "After wiki_commit succeeds, call wiki_ingest_next to move to the next inbox file.",
     ],
     parameters: Type.Object({ run_id: Type.Optional(Type.String()) }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -243,4 +279,18 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
       };
     },
   });
+}
+
+function identityBlock(run: PreparedRun, stagingRoot: string): string {
+  return [
+    `run_id: ${run.run_id}`,
+    `source_id: ${run.source_id}`,
+    `input: ${run.input_path}`,
+    `original_file: ${run.input_original_name}`,
+    `sha256: ${run.input_sha256}`,
+    `staging: ${join(stagingRoot, `ingest-${run.run_id}`)}`,
+    `remaining: ${run.remaining}`,
+    ``,
+    `A fresh unit: read this document yourself and follow the same skill order as the first file.`,
+  ].join("\n");
 }

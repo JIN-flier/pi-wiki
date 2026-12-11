@@ -42,8 +42,8 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
 
   const input = join(target, "inbox", "first.md");
   await writeFile(input, "# First document\n\nBody about the copied vault.\n", "utf8");
-  const run = await services.ingestService.prepare();
-  if (run.kind !== "prepared") throw new Error("prepare returned a duplicate");
+  const run = await services.ingestService.prepareNext();
+  if (run.kind !== "prepared") throw new Error("prepareNext found nothing to ingest");
   await services.ingestService.stage({
     kind: "source",
     action: "create",

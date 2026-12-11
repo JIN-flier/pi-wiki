@@ -213,7 +213,7 @@ llm-wiki/
 
 **Inbox**
 
-存放尚未处理的原始资料。入库成功后，从 Inbox 移除对应文件。
+存放原始资料。入库成功后，文件留在 Inbox 中：既不被删除，也不被移动。Inbox 因此是一份已导入资料的日志，Core 通过 SHA256 识别哪些文件已经处理过。
 
 **Sources**
 
@@ -387,16 +387,14 @@ related:
 ### 5.1 命令接口
 
 ```bash
-/wiki-ingest [file_path]
+/wiki-ingest
 ```
 
-参数：
+参数：无。
 
-- `file_path`：可选，指定需要入库的文件。
-- 未指定时，从 Inbox 中选择一个待处理文件。
-- 每次调用只处理一个文件。
-
-如果 Inbox 中有多个文件，需要依次进行多次 Ingest，不进行并行批量处理。
+- 每次调用按 `listInbox()` 顺序（按路径排序，结果确定）依次处理 Inbox 中所有尚未入库的文件。
+- 一次调用内逐个文件串行处理，不进行并行批量处理。
+- Inbox 中没有新文件时，命令直接返回，不产生任何 LLM 轮次。
 
 ### 5.2 职责边界
 
@@ -431,9 +429,9 @@ Skill 不应获得更新 Manifest、写入 SQLite 或直接 Commit 正式 Vault 
 
 ```mermaid
 flowchart TD
-    A[选择一份输入文档] --> B[Core 计算 SHA256]
+    A[取 Inbox 中下一个未入库文档] --> B[Core 计算 SHA256]
     B --> C{是否已经入库}
-    C -->|是| D[提示重复并结束]
+    C -->|是| D[跳过该文件，取下一个]
     C -->|否| E[创建 Staging Workspace]
     E --> F[Core 提供已有知识候选和 ID / 路径能力]
     F --> G[Ingest Skill 阅读文档]
@@ -450,14 +448,14 @@ flowchart TD
     P -->|否| Q[保留 Inbox，等待恢复]
     P -->|是| R[更新 qmd 索引]
     R --> S[标记 Ingest 已提交]
-    S --> T[移除 Inbox 原文件]
+    S --> T[保留 Inbox 原文件，取下一个]
 ```
 
 #### Phase A：Prepare（准备）
 
-1. 从 Inbox 选择一份文档；如果用户指定了路径，则优先使用指定文件。
+1. 按 `listInbox()` 顺序取 Inbox 中第一个未入库、未隔离、也没有未完成 run 的文档。
 2. Core 读取输入文档并计算 SHA256，与 Manifest 中已有记录比较；必要时可通过扫描正式 Source 进行重复确认。
-3. 如果哈希相同，提示重复并结束本次处理。
+3. 如果哈希相同，跳过该文件并继续处理下一个文件。
 4. 如果不是重复文档，Core 创建 `.wiki/staging/ingest-<run-id>/` 工作区，并记录输入路径、SHA256、运行状态和本次变更清单。
 5. Core 分配 Source ID，并为新建 Knowledge 提供 ID 分配和路径解析能力。
 6. 对可能被更新的已有 Knowledge，Core 将当前版本复制到 Staging；LLM 只能修改暂存副本。
@@ -507,7 +505,7 @@ Ingest Skill 指导 LLM 完成：
 4. 根据实际提交结果更新 Manifest。
 5. 标记本次 Ingest 为 `committed`。
 6. 更新 qmd SQLite 索引。
-7. 确认 Markdown 和 Manifest 已提交后，才从 Inbox 移除原始文件；如果输入来自外部路径，则不删除外部原文件。
+7. 确认 Markdown 和 Manifest 已提交即可结束本次 Ingest；Inbox 原文件保持原位，不删除也不移动。
 8. 清理已完成的 Staging 和 Transaction 临时数据，或按配置保留审计记录。
 
 文件系统通常不提供跨多个文件的原子事务，因此这里采用**可恢复提交**而不是声称多文件操作具有严格原子性。若在提交过程中意外退出，Core 根据 Transaction Journal 在下次运行时执行恢复：继续完成提交，或使用备份回滚未完成的变更。恢复完成前不得删除 Inbox 原文件。
@@ -559,10 +557,25 @@ Core 启动或执行新的 Ingest 前，应检查未完成的 Staging 和 Transa
 
 计算原始文档 SHA256，与 Manifest 中已有 Source 记录比较：
 
-- 哈希相同：认为是完全重复文档，不重复入库。
+- 哈希相同：认为是完全重复文档，不重复入库，跳过并继续处理下一个文件。
 - 哈希不同：作为新资料处理。
 
 Manifest 是重复检查的快速登记来源；如果 Manifest 不存在或校验失败，Core 可以扫描 Source Frontmatter 和原始文件哈希重建登记数据。
+
+同一个文档可以被多个文件名共用：Inbox 中字节相同的两个文件是同一份文档，第二个直接跳过。
+
+重复失败的文件也不会无限重试：同一份文档（按 SHA256）的失败次数由 `ingest.max_attempts`（默认 2）限定，记录在 Ingest Ledger 中；达到上限后该文件被隔离（quarantined），从后续调用中跳过，不再占用队列。
+
+### 5.7 Ingest Ledger
+
+`.wiki/ingest-ledger.json` 记录 Markdown 和 Manifest 无法重现的信息：每个失败文档的失败次数。
+
+- 只记录失败：成功的文档由 Manifest 登记，不需要 Ledger。
+- 每条记录包含输入文件名、失败次数、`failed` / `quarantined` 状态、最后一次错误和时间。
+- 失败次数达到 `ingest.max_attempts` 时状态变为 `quarantined`，Core 同时清理该文档的 Staging，避免遗留目录。
+- 写入使用临时文件加 rename，写到一半中断不会损坏原文件；文件缺失或无法解析时视为“没有失败记录”。
+- 它是 Vault 中唯一不可重建的元数据，但丢失它只意味着多试一次，不会丢失知识。
+- 无法读取的文件（权限、损坏的挂载）没有 SHA256，因此不进入 Ledger，也无法被隔离：每次调用都按 `unreadable` 报告，同批次的其他文件照常处理。
 
 ## 6. wiki-lint Tool 设计
 
@@ -912,6 +925,7 @@ retrieval:
 
 ingest:
   max_lint_retries: 3
+  max_attempts: 2
   recover_incomplete_runs: true
 
 schema:
@@ -949,14 +963,15 @@ schema:
 
 | 异常情况 | 处理方式 |
 |---|---|
-| Inbox 文件无法读取 | 停止当前 Ingest，保留原文件 |
+| Inbox 文件无法读取 | 计为 `unreadable` 并在报告中列出，不创建 run，同批次其余文件继续处理 |
 | SHA256 重复 | 跳过入库并提示 |
-| 输入文件在处理期间发生变化 | 中止提交，保留 Inbox 原文件和 Staging，要求重新处理 |
+| 输入文件在处理期间发生变化 | 中止提交，记为一次失败；未达上限时保留 Inbox 原文件和 Staging，达到上限则隔离并清理 Staging |
 | LLM 知识提取失败 | 保留原文件和 Staging，不发布 |
 | Lint 检查失败 | 将错误反馈给 LLM，只允许修改 Staging 中的候选文件 |
 | 超过 Lint 修复次数 | 停止提交，保留原文件和待处理状态 |
-| Commit 过程中断 | 根据 Transaction Journal 恢复提交或回滚；恢复完成前不移除 Inbox 原文件 |
-| Manifest 更新失败 | 标记提交需要恢复，通过正式 Markdown 重建或修复 Manifest；不移除 Inbox 原文件，直到登记数据恢复一致 |
+| 文件被隔离（quarantined） | 失败次数达到 `ingest.max_attempts`；记录在 Ingest Ledger，清理该文档的 Staging，后续调用跳过该文件 |
+| Commit 过程中断 | 根据 Transaction Journal 恢复提交或回滚；Inbox 原文件在任何阶段都不被删除或移动 |
+| Manifest 更新失败 | 标记提交需要恢复，通过正式 Markdown 重建或修复 Manifest；Inbox 原文件不受影响 |
 | SQLite 更新失败 | 不回滚已提交的 Markdown 和 Manifest；标记索引待同步，后续重试或重建 |
 | Source 文件丢失 | Lint 报错，不允许通过完整性检查 |
 | WikiLink 失效 | Lint 报错，修复暂存候选文件后重新检查 |

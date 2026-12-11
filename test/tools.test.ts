@@ -69,6 +69,7 @@ test("commands and tools register, and the ingest path works through the tool la
       "wiki_allocate_id",
       "wiki_commit",
       "wiki_index",
+      "wiki_ingest_next",
       "wiki_lint",
       "wiki_read",
       "wiki_search",
@@ -163,6 +164,20 @@ test("commands and tools register, and the ingest path works through the tool la
   const answerPrompt = sent[1] ?? "";
   assert.match(answerPrompt, /Retrieved Knowledge:/);
   assert.ok(answerPrompt.includes(noteId), answerPrompt.slice(0, 400));
+});
+
+test("a /wiki-ingest run with nothing new sends no message", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const cache = new ServiceCache();
+  t.after(() => cache.closeAll());
+
+  const { pi, commands, sent } = fakePi();
+  registerIngestCommand(pi as never, cache);
+
+  await commands.get("wiki-ingest")?.handler("", commandContext(vault.root));
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await vault.services.listRuns(), []);
 });
 
 test("wiki_commit refuses through the tool when lint fails", async (t) => {

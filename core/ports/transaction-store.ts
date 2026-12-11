@@ -34,8 +34,6 @@ export interface CommitJournal {
   input_path: string;
   input_sha256: string;
   source_id: string;
-  /** Whether the input file is an inbox file that must leave the inbox. */
-  remove_inbox: boolean;
 }
 
 export interface TransactionStore {

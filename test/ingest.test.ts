@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { chmod, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts";
@@ -15,7 +15,7 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
   const ingest = vault.services.ingestService;
 
   await vault.writeInbox("nri.md", DOCUMENT);
-  const run = await ingest.prepare();
+  const run = await ingest.prepareNext();
   assert.equal(run.kind, "prepared");
   if (run.kind !== "prepared") return;
 
@@ -65,7 +65,9 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
   const stored = await readdir(sourceDir);
   assert.deepEqual(stored.sort(), [run.input_original_name, `${run.source_id}.md`].sort());
   assert.equal(await readFile(join(sourceDir, run.input_original_name), "utf8"), DOCUMENT);
-  assert.deepEqual(await readdir(join(vault.root, "inbox")), []);
+  // The inbox is a log of imported material: the file stays, byte for byte.
+  assert.deepEqual(await readdir(join(vault.root, "inbox")), ["nri.md"]);
+  assert.equal(await readFile(join(vault.root, "inbox", "nri.md"), "utf8"), DOCUMENT);
 
   const manifest = await vault.services.manifest.load();
   assert.equal(manifest.sources.length, 1);
@@ -77,13 +79,13 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
   assert.deepEqual(await vault.services.listRuns(), []);
 });
 
-test("prepare refuses a document that was already ingested", async (t) => {
+test("a second prepare on an already ingested document reports nothing left", async (t) => {
   const vault = await makeVault();
   t.after(() => vault.cleanup());
   const ingest = vault.services.ingestService;
   await vault.writeInbox("dup.md", DOCUMENT);
 
-  const first = await ingest.prepare();
+  const first = await ingest.prepareNext();
   assert.equal(first.kind, "prepared");
   if (first.kind !== "prepared") return;
   await ingest.stage({
@@ -100,9 +102,13 @@ test("prepare refuses a document that was already ingested", async (t) => {
 
   // The same bytes under another name are still the same document.
   await vault.writeInbox("copy.md", DOCUMENT);
-  const again = await ingest.prepare();
-  assert.equal(again.kind, "duplicate");
-  if (again.kind === "duplicate") assert.equal(again.existing.id, first.source_id);
+  const again = await ingest.prepareNext();
+  assert.equal(again.kind, "empty");
+  if (again.kind === "empty") {
+    assert.equal(again.plan.already_ingested, 2);
+    assert.equal(again.plan.pending, 0);
+    assert.equal(again.plan.next, undefined);
+  }
 });
 
 test("lint blocks commit on a wrong hash and on a dangling link", async (t) => {
@@ -111,7 +117,7 @@ test("lint blocks commit on a wrong hash and on a dangling link", async (t) => {
   const ingest = vault.services.ingestService;
 
   await vault.writeInbox("paper.md", DOCUMENT);
-  const run = await ingest.prepare();
+  const run = await ingest.prepareNext();
   if (run.kind !== "prepared") throw new Error("prepare failed");
 
   await ingest.stage({
@@ -161,7 +167,7 @@ test("a knowledge note filed under the wrong type directory fails lint", async (
   const ingest = vault.services.ingestService;
 
   await vault.writeInbox("paper.md", DOCUMENT);
-  const run = await ingest.prepare();
+  const run = await ingest.prepareNext();
   if (run.kind !== "prepared") throw new Error("prepare failed");
   await ingest.stage({
     kind: "source",
@@ -197,7 +203,7 @@ test("recovery rolls a crashed commit forward from the journal", async (t) => {
   const ingest = vault.services.ingestService;
 
   await vault.writeInbox("crash.md", DOCUMENT);
-  const run = await ingest.prepare();
+  const run = await ingest.prepareNext();
   if (run.kind !== "prepared") throw new Error("prepare failed");
   await ingest.stage({
     kind: "source",
@@ -236,7 +242,6 @@ test("recovery rolls a crashed commit forward from the journal", async (t) => {
       input_path: run.input_path,
       input_sha256: run.input_sha256,
       source_id: run.source_id,
-      remove_inbox: true,
     }),
     "utf8",
   );
@@ -248,7 +253,45 @@ test("recovery rolls a crashed commit forward from the journal", async (t) => {
   assert.equal(snapshot.sources.length, 1);
   const manifest = await vault.services.manifest.load();
   assert.equal(manifest.sources[0]?.id, run.source_id);
-  assert.deepEqual(await readdir(join(vault.root, "inbox")), []);
+  // Recovery copies the original and leaves it in the inbox.
+  assert.deepEqual(await readdir(join(vault.root, "inbox")), ["crash.md"]);
+  assert.equal(await readFile(join(vault.root, "inbox", "crash.md"), "utf8"), DOCUMENT);
+});
+
+test("a document edited after prepare fails the run without leaking staging", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const ingest = vault.services.ingestService;
+
+  const path = await vault.writeInbox("edit.md", DOCUMENT);
+  const run = await ingest.prepareNext();
+  if (run.kind !== "prepared") throw new Error("prepare failed");
+  await ingest.stage({
+    kind: "source",
+    action: "create",
+    content: sourceMarkdown({
+      id: run.source_id,
+      sha256: run.input_sha256,
+      originalFile: run.input_original_name,
+    }),
+  });
+
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(path, `${DOCUMENT}\nAn edit that arrived after prepare.\n`, "utf8");
+
+  const commit = await ingest.commit(run.run_id);
+  assert.equal(commit.ok, false);
+  assert.match(commit.error ?? "", /input document changed after prepare/);
+
+  // Nothing published, nothing left in staging, the edited file still in inbox.
+  assert.equal((await vault.services.vault.snapshot()).sources.length, 0);
+  assert.deepEqual(await vault.services.listRuns(), []);
+  assert.deepEqual(await readdir(join(vault.root, "inbox")), ["edit.md"]);
+
+  const ledger = await vault.services.ledger.load();
+  const entry = ledger.entries[run.input_sha256];
+  assert.equal(entry?.attempts, 1);
+  assert.equal(entry?.status, "failed");
 });
 
 test("recovery rolls back when a staged candidate is gone", async (t) => {
@@ -257,7 +300,7 @@ test("recovery rolls back when a staged candidate is gone", async (t) => {
   const ingest = vault.services.ingestService;
 
   await vault.writeInbox("rollback.md", DOCUMENT);
-  const run = await ingest.prepare();
+  const run = await ingest.prepareNext();
   if (run.kind !== "prepared") throw new Error("prepare failed");
   await ingest.stage({
     kind: "source",
@@ -292,7 +335,6 @@ test("recovery rolls back when a staged candidate is gone", async (t) => {
       input_path: run.input_path,
       input_sha256: run.input_sha256,
       source_id: run.source_id,
-      remove_inbox: true,
     }),
     "utf8",
   );
@@ -303,6 +345,7 @@ test("recovery rolls back when a staged candidate is gone", async (t) => {
   const snapshot = await vault.services.vault.snapshot();
   assert.equal(snapshot.sources.length, 0);
   assert.equal((await vault.services.vault.listInbox()).length, 1);
+  assert.deepEqual(await readdir(join(vault.root, "inbox")), ["rollback.md"]);
 });
 
 test("manifest can be rebuilt from published markdown", async (t) => {
@@ -311,7 +354,7 @@ test("manifest can be rebuilt from published markdown", async (t) => {
   const ingest = vault.services.ingestService;
 
   await vault.writeInbox("rebuild.md", DOCUMENT);
-  const run = await ingest.prepare();
+  const run = await ingest.prepareNext();
   if (run.kind !== "prepared") throw new Error("prepare failed");
   await ingest.stage({
     kind: "source",
@@ -332,4 +375,83 @@ test("manifest can be rebuilt from published markdown", async (t) => {
   assert.equal(rebuilt.sources[0]?.sha256, run.input_sha256);
   await vault.services.manifest.save(rebuilt);
   assert.equal((await vault.services.manifest.findBySha(run.input_sha256))?.id, run.source_id);
+});
+
+test("an unreadable inbox file is reported without stopping the batch", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const ingest = vault.services.ingestService;
+
+  await vault.writeInbox("a-readable.md", DOCUMENT);
+  const locked = await vault.writeInbox("b-locked.md", "# Locked\n\nNever readable.\n");
+  await chmod(locked, 0o000);
+  t.after(async () => {
+    await chmod(locked, 0o644).catch(() => undefined);
+  });
+
+  // The batch works on the readable file; the locked one is a reported verdict.
+  const run = await ingest.prepareNext();
+  assert.equal(run.kind, "prepared");
+  if (run.kind !== "prepared") return;
+  assert.equal(run.input_original_name, "a-readable.md");
+
+  const plan = await ingest.plan();
+  assert.equal(plan.unreadable, 1);
+  assert.deepEqual(
+    plan.verdicts.map((verdict) => verdict.kind),
+    ["stale-run", "unreadable"],
+  );
+});
+
+test("a lost manifest does not make ingested documents new again", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const ingest = vault.services.ingestService;
+
+  await vault.writeInbox("keep.md", DOCUMENT);
+  const run = await ingest.prepareNext();
+  if (run.kind !== "prepared") throw new Error("prepare failed");
+  await ingest.stage({
+    kind: "source",
+    action: "create",
+    content: sourceMarkdown({
+      id: run.source_id,
+      sha256: run.input_sha256,
+      originalFile: run.input_original_name,
+    }),
+  });
+  assert.equal((await ingest.commit(run.run_id)).ok, true);
+
+  // The manifest is rebuildable metadata, so losing it must not re-ingest.
+  await rm(join(vault.root, ".wiki", "manifest.json"), { force: true });
+
+  const outcome = await ingest.prepareNext();
+  assert.equal(outcome.kind, "empty");
+  if (outcome.kind === "empty") assert.equal(outcome.plan.already_ingested, 1);
+  assert.equal((await vault.services.vault.snapshot()).sources.length, 1);
+});
+
+test("vault lint stays green after ingesting a Markdown document", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const ingest = vault.services.ingestService;
+
+  // The stored original is raw material, not a source note: it must not be
+  // parsed as Markdown frontmatter by vault-scope lint.
+  await vault.writeInbox("note.md", DOCUMENT);
+  const run = await ingest.prepareNext();
+  if (run.kind !== "prepared") throw new Error("prepare failed");
+  await ingest.stage({
+    kind: "source",
+    action: "create",
+    content: sourceMarkdown({
+      id: run.source_id,
+      sha256: run.input_sha256,
+      originalFile: run.input_original_name,
+    }),
+  });
+  assert.equal((await ingest.commit(run.run_id)).ok, true);
+
+  const report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.equal(report.ok, true, JSON.stringify(report.errors));
 });

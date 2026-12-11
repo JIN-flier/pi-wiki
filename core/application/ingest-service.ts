@@ -1,12 +1,13 @@
 /**
- * Ingest lifecycle: prepare, stage, validate, commit, recover.
+ * Ingest lifecycle: plan, prepare, stage, validate, commit, recover.
  *
- * The skill/LLM decides knowledge; this service decides identity, paths,
- * publication order and what a crash leaves behind. Nothing is published that
- * staged lint has not approved.
+ * The skill/LLM decides knowledge; this service decides which inbox file is
+ * next, identity, paths, publication order and what a crash leaves behind.
+ * Nothing is published that staged lint has not approved, and no inbox file is
+ * ever deleted or moved: the manifest and the ledger decide what is done.
  */
 import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join } from "node:path";
 import {
   INDEX_DOC_PATH,
   isSafeRelativePath,
@@ -22,6 +23,9 @@ import { isKnowledgeType } from "../domain/knowledge.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { sha256Document, sha256File } from "../adapters/validation/hash.ts";
 import { parseMarkdown } from "../adapters/validation/frontmatter.ts";
+import { planIngest } from "../domain/ingest-queue.ts";
+import type { InboxFile, IngestPlan } from "../domain/ingest-queue.ts";
+import type { IngestLedger } from "../ports/ingest-ledger.ts";
 import type { LintReport, LintService } from "./lint-service.ts";
 import type { IndexService } from "./index-service.ts";
 import type {
@@ -38,9 +42,9 @@ import type { VaultRepository } from "../ports/vault-repository.ts";
 export interface IngestConfig {
   schemaVersion: number;
   maxLintRetries: number;
+  maxAttempts: number;
   recoverIncompleteRuns: boolean;
   keepTransactions: boolean;
-  inboxDir: string;
 }
 
 export interface PreparedRun {
@@ -50,17 +54,17 @@ export interface PreparedRun {
   input_path: string;
   input_sha256: string;
   input_original_name: string;
-  from_inbox: boolean;
+  /** Inbox files this batch still has to offer after this one. */
+  remaining: number;
 }
 
-export interface DuplicateInput {
-  kind: "duplicate";
-  input_path: string;
-  input_sha256: string;
-  existing: { id: string; path: string };
+/** Nothing to do: every inbox file is ingested, quarantined or already open. */
+export interface EmptyPlan {
+  kind: "empty";
+  plan: IngestPlan;
 }
 
-export type PrepareOutcome = PreparedRun | DuplicateInput;
+export type PrepareOutcome = PreparedRun | EmptyPlan;
 
 export interface StageRequest {
   kind: ChangeKind;
@@ -98,10 +102,17 @@ const OPEN_STATUSES: IngestState["status"][] = [
 
 export class IngestService {
   private activeRunId?: string;
+  /**
+   * Hash per inbox file, kept while size and mtime are unchanged. `commit`
+   * re-hashes the input before publishing, so a stale entry here can only
+   * mis-order the queue, never publish bytes nobody read.
+   */
+  private readonly hashCache = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
 
   private readonly vault: VaultRepository;
   private readonly manifest: ManifestRepository;
   private readonly journal: TransactionStore;
+  private readonly ledger: IngestLedger;
   private readonly indexService: IndexService;
   private readonly lintService: LintService;
   private readonly openWorkspace: (runId: string) => Promise<IngestWorkspace | null>;
@@ -113,6 +124,7 @@ export class IngestService {
     vault: VaultRepository,
     manifest: ManifestRepository,
     journal: TransactionStore,
+    ledger: IngestLedger,
     indexService: IndexService,
     lintService: LintService,
     openWorkspace: (runId: string) => Promise<IngestWorkspace | null>,
@@ -123,6 +135,7 @@ export class IngestService {
     this.vault = vault;
     this.manifest = manifest;
     this.journal = journal;
+    this.ledger = ledger;
     this.indexService = indexService;
     this.lintService = lintService;
     this.openWorkspace = openWorkspace;
@@ -131,18 +144,52 @@ export class IngestService {
     this.config = config;
   }
 
-  /** Pick an input, refuse duplicates, open a staging run. */
-  async prepare(inputPath?: string): Promise<PrepareOutcome> {
+  /**
+   * Decide what the inbox still owes, from disk. Recovers interrupted runs
+   * first, so a crashed commit is finished or undone before it counts.
+   */
+  async plan(): Promise<IngestPlan> {
     if (this.config.recoverIncompleteRuns) await this.recover();
 
-    const input = inputPath ? this.resolveInput(inputPath) : await this.pickInbox();
-    const info = await stat(input);
-    if (!info.isFile()) throw new Error(`${input} is not a file`);
+    const inbox: InboxFile[] = [];
+    for (const path of await this.vault.listInbox()) {
+      inbox.push(await this.describeInboxFile(path));
+    }
 
-    const sha = await sha256File(input);
-    const duplicate = await this.findDuplicate(sha);
-    if (duplicate) {
-      return { kind: "duplicate", input_path: input, input_sha256: sha, existing: duplicate };
+    const openRuns: Array<{ run_id: string; input_sha256: string }> = [];
+    for (const runId of await this.listRuns()) {
+      const workspace = await this.openWorkspace(runId);
+      if (!workspace) continue;
+      const state = await workspace.readState();
+      if (!OPEN_STATUSES.includes(state.status)) continue;
+      openRuns.push({ run_id: state.run_id, input_sha256: state.input_sha256 });
+    }
+
+    return planIngest({
+      inbox,
+      ingested: await this.ingestedShas(inbox),
+      ledger: (await this.ledger.load()).entries,
+      openRuns,
+      maxAttempts: this.config.maxAttempts,
+    });
+  }
+
+  /**
+   * Open one staging run for the next new inbox file. The queue comes from
+   * disk every time, so no batch position has to be remembered anywhere.
+   */
+  async prepareNext(): Promise<PrepareOutcome> {
+    const plan = await this.plan();
+    if (!plan.next) return { kind: "empty", plan };
+
+    const input = plan.next.path;
+    const sha = plan.next.sha256;
+    for (const verdict of plan.verdicts) {
+      // One run per file, always: a run left open by a crash is dropped first.
+      if (verdict.kind !== "stale-run" || verdict.sha256 !== sha) continue;
+      const stale = await this.openWorkspace(verdict.run_id);
+      if (stale) await stale.cleanup();
+      await this.journal.retire(verdict.run_id);
     }
 
     const now = new Date().toISOString();
@@ -166,7 +213,7 @@ export class IngestService {
       input_path: state.input_path,
       input_sha256: state.input_sha256,
       input_original_name: state.input_original_name,
-      from_inbox: this.isInInbox(state.input_path),
+      remaining: plan.next.remaining,
     };
   }
 
@@ -264,6 +311,10 @@ export class IngestService {
       state.error = "input document changed after prepare";
       state.updated_at = new Date().toISOString();
       await workspace.saveState(state);
+      await this.recordFailure(state);
+      // The bytes this staging was built from are gone, so no recovery can ever
+      // publish it: drop it instead of leaking one directory per edit.
+      await this.discardRuns(state.input_sha256);
       return { ok: false, run_id: state.run_id, status: state.status, published: [], error: state.error };
     }
 
@@ -278,8 +329,9 @@ export class IngestService {
     if (!report.ok) {
       if (state.lint_rounds >= this.config.maxLintRetries) {
         state.status = "failed";
-        state.error = `lint failed ${state.lint_rounds} times; retry limit reached (staging kept for inspection)`;
+        state.error = `lint failed ${state.lint_rounds} times; retry limit reached`;
         await workspace.saveState(state);
+        await this.recordFailure(state);
         return {
           ok: false,
           run_id: state.run_id,
@@ -323,7 +375,6 @@ export class IngestService {
       input_path: state.input_path,
       input_sha256: state.input_sha256,
       source_id: state.source_id,
-      remove_inbox: this.isInInbox(state.input_path),
     };
 
     await this.journal.begin(journal);
@@ -357,11 +408,10 @@ export class IngestService {
 
     const indexSynced = await this.syncIndex(state, workspace);
 
-    if (journal.remove_inbox) {
-      await this.vault.remove(this.vault.toRelative(state.input_path)).catch(() => undefined);
-    }
     await workspace.cleanup();
     if (!this.config.keepTransactions) await this.journal.retire(state.run_id);
+    // The document is ingested now; the manifest says so, failures no longer matter.
+    await this.ledger.clear(state.input_sha256);
 
     return {
       ok: true,
@@ -444,9 +494,8 @@ export class IngestService {
     journal.status = "committed";
     journal.updated_at = new Date().toISOString();
     await this.journal.save(journal);
-    if (journal.remove_inbox) {
-      await this.vault.remove(this.vault.toRelative(journal.input_path)).catch(() => undefined);
-    }
+    // A finished commit settles the document: no failure entry may outlive it.
+    await this.ledger.clear(journal.input_sha256);
     try {
       await this.indexService.sync();
     } catch {
@@ -615,28 +664,76 @@ export class IngestService {
     return newest;
   }
 
-  private async findDuplicate(sha: string): Promise<{ id: string; path: string } | undefined> {
-    const fromManifest = await this.manifest.findBySha(sha);
-    if (fromManifest) return { id: fromManifest.id, path: fromManifest.path };
-    const source = (await this.vault.snapshot()).sources.find(
-      (candidate) => candidate.frontmatter.sha256 === sha,
-    );
-    return source ? { id: source.id, path: source.path } : undefined;
+  /**
+   * Hash one inbox file. An unreadable file gets a verdict instead of an
+   * exception: one bad file must not stop the rest of the batch, and it must
+   * not look like "nothing new" either.
+   */
+  private async describeInboxFile(path: string): Promise<InboxFile> {
+    try {
+      const info = await stat(path);
+      const cached = this.hashCache.get(path);
+      if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+        return { path, sha256: cached.sha256 };
+      }
+      const sha256 = await sha256File(path);
+      this.hashCache.set(path, { size: info.size, mtimeMs: info.mtimeMs, sha256 });
+      return { path, sha256 };
+    } catch (error) {
+      return { path, error: messageOf(error) };
+    }
   }
 
-  private async pickInbox(): Promise<string> {
-    const first = (await this.vault.listInbox())[0];
-    if (!first) throw new Error(`inbox is empty (${this.config.inboxDir}/); pass a file path`);
-    return first;
+  /**
+   * Every SHA256 the vault already holds. The manifest answers first; a file it
+   * does not know is checked against the published sources, so a lost or
+   * partial manifest cannot make ingested documents look new again.
+   */
+  private async ingestedShas(inbox: InboxFile[]): Promise<Set<string>> {
+    const ingested = new Set<string>();
+    for (const entry of (await this.manifest.load()).sources) {
+      if (entry.sha256) ingested.add(entry.sha256);
+    }
+    const hashed = inbox.flatMap((file) => ("sha256" in file ? [file.sha256] : []));
+    if (hashed.every((sha) => ingested.has(sha))) return ingested;
+    for (const source of (await this.vault.snapshot()).sources) {
+      const sha = source.frontmatter.sha256;
+      if (typeof sha === "string") ingested.add(sha);
+    }
+    return ingested;
   }
 
-  private resolveInput(inputPath: string): string {
-    return isAbsolute(inputPath) ? inputPath : resolve(this.vault.root, inputPath);
+  /**
+   * Count one failed attempt against the input. A file that reaches
+   * `maxAttempts` is quarantined and its staging is dropped, so neither the
+   * file nor its runs can hold the queue hostage.
+   */
+  private async recordFailure(state: IngestState): Promise<void> {
+    const entry = await this.ledger.recordAttempt({
+      sha256: state.input_sha256,
+      file: state.input_original_name,
+      error: state.error ?? "ingest failed",
+      maxAttempts: this.config.maxAttempts,
+    });
+    if (entry.status !== "quarantined") return;
+    await this.discardRuns(state.input_sha256);
   }
 
-  private isInInbox(path: string): boolean {
-    const rel = relative(this.vault.root, path).split("\\").join("/");
-    return rel.startsWith(`${this.config.inboxDir}/`);
+  /** Drop every staging run for one document, including earlier failed ones. */
+  private async discardRuns(inputSha256: string): Promise<void> {
+    for (const runId of await this.listRuns()) {
+      const workspace = await this.openWorkspace(runId);
+      if (!workspace) continue;
+      let staged: IngestState;
+      try {
+        staged = await workspace.readState();
+      } catch {
+        continue;
+      }
+      if (staged.input_sha256 !== inputSha256) continue;
+      await workspace.cleanup();
+      await this.journal.retire(runId);
+    }
   }
 
   private backupDir(runId: string): string {

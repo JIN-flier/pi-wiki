@@ -10,6 +10,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MarkdownVault } from "../adapters/markdown/markdown-vault.ts";
 import { StagingWorkspace } from "../adapters/markdown/staging-workspace.ts";
 import { ManifestJson } from "../adapters/manifest/manifest-json.ts";
+import { IngestLedgerJson } from "../adapters/manifest/ingest-ledger-json.ts";
 import { JsonTransactionJournal } from "../adapters/transaction/json-transaction-journal.ts";
 import { QmdIndexer, QmdStore } from "../adapters/qmd/qmd-indexer.ts";
 import { QmdRetriever } from "../adapters/qmd/qmd-retriever.ts";
@@ -45,7 +46,12 @@ export interface WikiConfig {
     fusion: { strategy: string; rrf_k: number };
     fused_top_k: number;
   };
-  ingest: { max_lint_retries: number; recover_incomplete_runs: boolean; keep_transactions: boolean };
+  ingest: {
+    max_lint_retries: number;
+    max_attempts: number;
+    recover_incomplete_runs: boolean;
+    keep_transactions: boolean;
+  };
   schema: { version: number };
 }
 
@@ -68,7 +74,12 @@ export const DEFAULT_CONFIG: WikiConfig = {
     fusion: { strategy: "rrf", rrf_k: 60 },
     fused_top_k: 10,
   },
-  ingest: { max_lint_retries: 3, recover_incomplete_runs: true, keep_transactions: false },
+  ingest: {
+    max_lint_retries: 3,
+    max_attempts: 2,
+    recover_incomplete_runs: true,
+    keep_transactions: false,
+  },
   schema: { version: 1 },
 };
 
@@ -78,6 +89,7 @@ export interface WikiServices {
   vault: MarkdownVault;
   manifest: ManifestJson;
   journal: JsonTransactionJournal;
+  ledger: IngestLedgerJson;
   indexer: QmdIndexer;
   indexService: IndexService;
   lintService: LintService;
@@ -154,6 +166,7 @@ export async function createServices(options: {
   const vault = new MarkdownVault(root);
   const manifest = new ManifestJson(root);
   const journal = new JsonTransactionJournal(root, config.paths.transactions);
+  const ledger = new IngestLedgerJson(root);
   const store = new QmdStore(join(root, config.index.database));
   const indexer = new QmdIndexer(store);
   const stagingRoot = workspaceDir(root, config);
@@ -168,6 +181,7 @@ export async function createServices(options: {
     vault,
     manifest,
     journal,
+    ledger,
     indexService,
     lintService,
     openWorkspace,
@@ -176,9 +190,9 @@ export async function createServices(options: {
     {
       schemaVersion: config.schema.version,
       maxLintRetries: config.ingest.max_lint_retries,
+      maxAttempts: config.ingest.max_attempts,
       recoverIncompleteRuns: config.ingest.recover_incomplete_runs,
       keepTransactions: config.ingest.keep_transactions,
-      inboxDir: config.paths.inbox,
     },
   );
 
@@ -211,6 +225,7 @@ export async function createServices(options: {
     vault,
     manifest,
     journal,
+    ledger,
     indexer,
     indexService,
     lintService,
