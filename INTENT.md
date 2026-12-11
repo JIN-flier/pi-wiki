@@ -177,8 +177,8 @@ llm-wiki/
 ├── inbox/                          # 待处理的原始资料
 │
 ├── sources/                        # 已入库的原始资料
-│   └── src-<uuidv7>/
-│       ├── src-<uuidv7>.md         # Source 元数据及摘要
+│   └── src-<slug>-<id-tail>/
+│       ├── src-<slug>-<id-tail>.md  # Source 元数据及摘要
 │       └── original.pdf            # 原始文件
 │
 ├── wiki/                            # 正式知识库
@@ -276,8 +276,12 @@ kn-019b5678-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 
 要求：
 
-- ID 创建后不随标题修改而改变。
-- 文件名使用 ID，避免标题修改导致引用失效。
+- ID 创建后不随标题修改而改变，引用一律使用完整 ID。
+- 文件名是显示名：`<prefix>-<slug>-<id-tail>`。`slug` 在建实体时生成一次并冻结，
+  标题修改不重命名文件；`id-tail` 是该 ID 最后一个十六进制字段（uuidv7 为 12 位）。
+- 引用不依赖文件名，因此标题修改既不改文件名，也不使任何引用失效。
+- 标题若不含拉丁字母（例如纯中文），必须同时给出英文 `slug`；Core 不会静默生成
+  一个不可读的名字，缺 slug 直接报错。
 - Knowledge 通过 `source_refs` 关联 Source。
 - Knowledge 通过 `related` 关联其他 Knowledge。
 - Manifest 维护 ID 与实际文件路径的映射。
@@ -518,8 +522,8 @@ SQLite 是可重建索引。若 Markdown 和 Manifest 已成功提交，但 SQLi
 .wiki/staging/ingest-<run-id>/
 ├── changes/
 │   ├── sources/
-│   │   └── src-<uuidv7>/
-│   │       └── src-<uuidv7>.md
+│   │   └── src-<slug>-<id-tail>/
+│   │       └── src-<slug>-<id-tail>.md
 │   ├── wiki/
 │   │   └── ...
 │   ├── maps/
@@ -609,7 +613,8 @@ Manifest 是重复检查的快速登记来源；如果 Manifest 不存在或校�
 
 - ID 是否重复。
 - ID 是否符合命名规范。
-- 文件名是否与 ID 对应。
+- 文件名是否为 `<prefix>-<slug>-<id-tail>`，且 `id-tail` 与该文件 frontmatter 的 ID 一致。
+- 文件名是否带有可读 `slug`；缺失时报 `SLUG_REQUIRED`。
 - 在 `vault` 模式下，Manifest 中的 ID 和路径是否与正式文件一致。
 - Staging 中新建的 ID 是否与正式 Vault 冲突。
 - 更新操作的目标 ID 是否确实存在，且没有覆盖到其他实体。

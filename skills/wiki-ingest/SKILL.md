@@ -32,6 +32,10 @@ publishes, and it refuses unless lint passes.
    `type` one of `concept`, `method`, `topic`, `question`.
    - New: call `wiki_allocate_id` first, then write the note with
      `action: create` and that `id`, in the frontmatter and in links.
+   - File names come from the title. A title with no Latin letters (for example a
+     Chinese title) needs `slug` on `wiki_stage_write`: a short English rendering,
+     `"motor imagery decoding"`. This holds for the source note too, whose title
+     is the document title. Core refuses the write without it.
    - Existing: `action: update` with the published `id` and its `type`. Preserve
      every fact the published note already states; you are merging, not
      replacing.

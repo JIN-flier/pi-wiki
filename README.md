@@ -18,9 +18,10 @@ Then, inside a vault (this repository is one):
 ```bash
 /wiki-ingest                      # ingests every new inbox file, one skill turn each
 /wiki-query "How does neural relational inference work?"
-npm test                          # 39 tests over ingest, lint, recovery, retrieval
+npm test                          # tests over ingest, lint, recovery, retrieval, naming
 npm run lint:vault                # vault-wide deterministic check, exit 1 on errors
 npm run rebuild:index             # rebuild the SQLite index from Markdown
+node scripts/migrate-filenames.ts . --apply   # rename notes to <prefix>-<slug>-<tail>
 ```
 
 Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
@@ -33,8 +34,8 @@ index.ts, commands/, core/, tools/, skills/, resources/, scripts/, test/
 template/                     the vault skeleton, copied to start a knowledge base
   index.md                    entry point, links only
   inbox/                      input documents, kept in place after ingest
-  sources/src-<uuidv7>/       <id>.md plus the stored original
-  wiki/{concepts,methods,topics,questions}/kn-<uuidv7>.md
+  sources/src-<slug>-<tail>/  the note and the stored original
+  wiki/{concepts,methods,topics,questions}/kn-<slug>-<tail>.md
   maps/<Topic>.md             MOC pages
   .wiki/config.yaml           configuration
   .gitignore                  ignores index.db, staging and transactions
