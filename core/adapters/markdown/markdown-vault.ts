@@ -183,9 +183,11 @@ function toPosix(path: string): string {
 }
 
 /**
- * `sources/<id>/` holds the note `<id>.md` next to the stored original. Only the
- * note is a vault document: a Markdown original has no frontmatter and would be
- * reported as a broken source note by vault lint.
+ * A source note is `sources/<stem>/<stem>.md`, next to the stored original. The
+ * note name must equal its directory name, so a half-renamed directory hides
+ * its note from every reader; that is why the migration renames the note last.
+ * Only the note is a vault document: a Markdown original has no frontmatter and
+ * would be reported as a broken source note by vault lint.
  */
 function isSourceNotePath(relPath: string): boolean {
   const segments = relPath.split("/");
@@ -196,8 +198,9 @@ function asPartialSource(doc: VaultDocument): SourceEntity | null {
   const id = doc.frontmatter.id;
   if (typeof id !== "string" || !isSourceId(id)) return null;
   const originalFile = doc.frontmatter.original_file;
-  const originalPath =
-    typeof originalFile === "string" ? `sources/${id}/${originalFile}` : `sources/${id}`;
+  // The note's own directory names its stem; the id no longer rebuilds it.
+  const dir = doc.path.split("/").slice(0, 2).join("/");
+  const originalPath = typeof originalFile === "string" ? `${dir}/${originalFile}` : dir;
   return {
     id,
     path: doc.path,

@@ -5,7 +5,7 @@
  * against the union of candidates and published vault. `vault` validates the
  * published files themselves, including originals and manifest agreement.
  */
-import { isKnowledgeId, isSourceId, isSafeRelativePath } from "../domain/identity.ts";
+import { isKnowledgeId, isSourceId, isSafeRelativePath, parseEntityStem, stemBelongsToId, entityTail } from "../domain/identity.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
 import type { IngestWorkspace } from "../ports/ingest-workspace.ts";
@@ -28,6 +28,7 @@ export type LintIssueCode =
   | "ID_INVALID"
   | "ID_DUPLICATE"
   | "FILENAME_MISMATCH"
+  | "SLUG_REQUIRED"
   | "PATH_UNSAFE"
   | "PATH_CONVENTION"
   | "ORIGINAL_MISSING"
@@ -338,8 +339,20 @@ export class LintService {
     if (typeof id === "string" && !isSourceId(id)) {
       errors.push(issue("ID_INVALID", doc.path, "id", `${id} is not a src-<uuidv7> id`, "Let Core allocate the id"));
     }
-    if (typeof id === "string" && doc.path !== `sources/${id}/${id}.md`) {
-      errors.push(issue("FILENAME_MISMATCH", doc.path, "id", `file path must be sources/${id}/${id}.md`, "Write the source note to its id path"));
+    if (typeof id === "string" && sourceNoteStemMismatch(doc.path)) {
+      errors.push(issue("FILENAME_MISMATCH", doc.path, "id", "source note must sit at sources/<stem>/<stem>.md", "Rename the note to its stem"));
+    }
+    if (typeof id === "string") {
+      const stem = noteStem(doc.path);
+      if (!stemBelongsToId(stem, id, "src")) {
+        errors.push(
+          stem === id
+            ? issue("FILENAME_MISMATCH", doc.path, "id", `${stem} is a legacy id-only name`, "Run node scripts/migrate-filenames.ts <vault> --apply")
+            : issue("FILENAME_MISMATCH", doc.path, "id", `${stem} does not end with this id's ${entityTail(id)}`, "Rename the file to its id stem"),
+        );
+      } else if (!parseEntityStem(stem)?.slug) {
+        errors.push(issue("SLUG_REQUIRED", doc.path, "id", `${stem} has no readable slug`, "Pass an English slug; this title has no Latin letters"));
+      }
     }
     const originalFile = doc.frontmatter.original_file;
     if (typeof originalFile === "string" && (originalFile.includes("/") || originalFile.includes("\\"))) {
@@ -400,9 +413,16 @@ export class LintService {
       errors.push(issue("ID_INVALID", doc.path, "id", `${id} is not a kn-<uuidv7> id`, "Let Core allocate the id"));
     }
     if (isKnowledgeType(type) && typeof id === "string") {
-      const suffix = `/${id}.md`;
-      if (!doc.path.startsWith("wiki/") || !doc.path.endsWith(suffix)) {
-        errors.push(issue("FILENAME_MISMATCH", doc.path, "id", `knowledge files must be wiki/<type>/${id}.md`, "Write the note to its id path"));
+      const stem = noteStem(doc.path);
+      if (!doc.path.startsWith("wiki/") || !stemBelongsToId(stem, id, "kn")) {
+        const legacy = stem === id;
+        errors.push(
+          legacy
+            ? issue("FILENAME_MISMATCH", doc.path, "id", `${stem} is a legacy id-only name`, "Run node scripts/migrate-filenames.ts <vault> --apply")
+            : issue("FILENAME_MISMATCH", doc.path, "id", `${stem} does not end with this id's ${entityTail(id)}`, "Rename the file to its id stem"),
+        );
+      } else if (!parseEntityStem(stem)?.slug) {
+        errors.push(issue("SLUG_REQUIRED", doc.path, "id", `${stem} has no readable slug`, "Pass an English slug; this title has no Latin letters"));
       } else {
         const dir = doc.path.split("/")[1] ?? "";
         const expected = { concept: "concepts", method: "methods", topic: "topics", question: "questions" }[type as KnowledgeType];
@@ -482,6 +502,16 @@ function linksCheck(
     }
   }
   return { errors };
+}
+
+function noteStem(path: string): string {
+  return (path.split("/").pop() ?? path).replace(/\.md$/, "");
+}
+
+/** `sources/<stem>/<stem>.md` is the only shape a source note may take. */
+function sourceNoteStemMismatch(path: string): boolean {
+  const segments = path.split("/");
+  return segments.length !== 3 || segments[0] !== "sources" || noteStem(path) !== segments[1];
 }
 
 function normalizeTarget(target: string): string {

@@ -227,7 +227,7 @@ test("the copy is ingestible in a fresh process and passes vault lint", async (t
       originalFile: prepared.input_original_name,
     }),
   });
-  const note = await services.ingestService.allocateKnowledgeId("concept");
+  const note = await services.ingestService.allocateKnowledgeId("concept", undefined, "fresh vault");
   await services.ingestService.stage({
     kind: "knowledge",
     action: "create",
@@ -245,7 +245,7 @@ test("the copy is ingestible in a fresh process and passes vault lint", async (t
   assert.equal((await services.vault.snapshot()).knowledge.length, 1);
 
   // Markdown round-trips: the note is readable as a file, not only through services.
-  const published = await readFile(join(dir, note.target), "utf8");
+  const published = await readFile(join(dir, note.target!), "utf8");
   assert.match(published, /^---\n/);
   assert.match(published, new RegExp(note.id));
 });

@@ -10,6 +10,7 @@ import {
   newSourceId,
   sourceDocPath,
   uuidv7,
+  entityTail,
 } from "../core/domain/identity.ts";
 import { parseMarkdown, renderMarkdown } from "../core/adapters/validation/frontmatter.ts";
 import { sha256Document, sha256Text } from "../core/adapters/validation/hash.ts";
@@ -32,8 +33,8 @@ test("entity ids carry their prefix and resolve to id paths", () => {
   assert.ok(isSourceId(source));
   assert.ok(isKnowledgeId(note));
   assert.equal(isSourceId(note), false);
-  assert.equal(sourceDocPath(source), `sources/${source}/${source}.md`);
-  assert.equal(knowledgePath("question", note), `wiki/questions/${note}.md`);
+  assert.equal(sourceDocPath(source, "seed"), `sources/src-seed-${entityTail(source)}/src-seed-${entityTail(source)}.md`);
+  assert.equal(knowledgePath("question", note, "how far"), `wiki/questions/kn-how-far-${entityTail(note)}.md`);
   assert.equal(isSafeRelativePath("wiki/concepts/x.md"), true);
   assert.equal(isSafeRelativePath("../etc/passwd"), false);
   assert.equal(isSafeRelativePath("/etc/passwd"), false);

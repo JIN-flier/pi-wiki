@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { newKnowledgeId, newSourceId, knowledgePath, sourceDocPath } from "../core/domain/identity.ts";
+import { newKnowledgeId, newSourceId, knowledgePath, sourceDir, sourceDocPath } from "../core/domain/identity.ts";
 import { sha256Text } from "../core/adapters/validation/hash.ts";
 import { StagingWorkspace, STATE_FILE } from "../core/adapters/markdown/staging-workspace.ts";
 import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts";
@@ -10,23 +10,25 @@ import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts
 const ORIGINAL = "raw bytes of the original document\n";
 const sha = sha256Text(ORIGINAL);
 
-async function put(root: string, path: string, content: string): Promise<void> {
-  const target = join(root, path);
+async function put(root: string, path: string, content: string): Promise<void> {  const target = join(root, path);
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, content, "utf8");
 }
 
-async function seedValidVault(root: string): Promise<{ sourceId: string; noteId: string }> {
+async function seedValidVault(
+  root: string,
+): Promise<{ sourceId: string; noteId: string; sourceDir: string; sourcePath: string }> {
   const sourceId = newSourceId();
   const noteId = newKnowledgeId();
-  await put(root, sourceDocPath(sourceId), sourceMarkdown({
+  const sourcePath = sourceDocPath(sourceId, "seed document");
+  await put(root, sourcePath, sourceMarkdown({
     id: sourceId,
     title: "Seed Document",
     sha256: sha,
     originalFile: "seed.txt",
   }));
-  await put(root, `sources/${sourceId}/seed.txt`, ORIGINAL);
-  await put(root, knowledgePath("concept", noteId), knowledgeMarkdown({
+  await put(root, `${sourceDir(sourceId, "seed document")}/seed.txt`, ORIGINAL);
+  await put(root, knowledgePath("concept", noteId, "seed concept"), knowledgeMarkdown({
     id: noteId,
     type: "concept",
     title: "Seed Concept",
@@ -34,13 +36,7 @@ async function seedValidVault(root: string): Promise<{ sourceId: string; noteId:
     body: `# Definition\n\nSee [[maps/Seed]] for navigation and [[${sourceId}]] for the source.\n`,
   }));
   await put(root, "maps/Seed.md", `# Seed\n\n- [[${noteId}]]\n`);
-  await put(root, sourceDocPath(sourceId).replace(/\.md$/, ".md"), sourceMarkdown({
-    id: sourceId,
-    title: "Seed Document",
-    sha256: sha,
-    originalFile: "seed.txt",
-  }));
-  return { sourceId, noteId };
+  return { sourceId, noteId, sourceDir: sourceDir(sourceId, "seed document"), sourcePath };
 }
 
 test("vault lint passes on a consistent vault", async (t) => {
@@ -52,16 +48,55 @@ test("vault lint passes on a consistent vault", async (t) => {
   assert.ok(report.checked >= 3);
 });
 
+test("vault lint refuses a note whose file name carries no readable slug", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const { noteId } = await seedValidVault(vault.root);
+  const body = await readFile(
+    join(vault.root, knowledgePath("concept", noteId, "seed concept")),
+    "utf8",
+  );
+  const bare = knowledgePath("concept", noteId);
+  await put(vault.root, bare, body);
+  await rm(join(vault.root, knowledgePath("concept", noteId, "seed concept")));
+
+  const report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.equal(report.ok, false);
+  assert.ok(
+    report.errors.some((error) => error.code === "SLUG_REQUIRED"),
+    JSON.stringify(report.errors),
+  );
+});
+
+test("vault lint refuses the legacy full-id file name", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const { noteId } = await seedValidVault(vault.root);
+  const body = await readFile(
+    join(vault.root, knowledgePath("concept", noteId, "seed concept")),
+    "utf8",
+  );
+  await put(vault.root, `wiki/concepts/${noteId}.md`, body);
+  await rm(join(vault.root, knowledgePath("concept", noteId, "seed concept")));
+
+  const report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.equal(report.ok, false);
+  assert.ok(
+    report.errors.some((error) => error.code === "FILENAME_MISMATCH"),
+    JSON.stringify(report.errors),
+  );
+});
+
 test("vault lint reports hash, original, duplicate id and manifest problems", async (t) => {
   const vault = await makeVault();
   t.after(() => vault.cleanup());
-  const { sourceId } = await seedValidVault(vault.root);
+  const { sourceId, sourceDir: seedDir, sourcePath } = await seedValidVault(vault.root);
 
-  await put(vault.root, `sources/${sourceId}/seed.txt`, "tampered bytes\n");
+  await put(vault.root, `${seedDir}/seed.txt`, "tampered bytes\n");
   let report = await vault.services.lintService.lint({ scope: "vault" });
   assert.ok(report.errors.some((error) => error.code === "HASH_MISMATCH"), JSON.stringify(report.errors));
 
-  await rm(join(vault.root, `sources/${sourceId}/seed.txt`));
+  await rm(join(vault.root, `${seedDir}/seed.txt`));
   report = await vault.services.lintService.lint({ scope: "vault" });
   assert.ok(report.errors.some((error) => error.code === "ORIGINAL_MISSING"), JSON.stringify(report.errors));
 
@@ -74,8 +109,8 @@ test("vault lint reports hash, original, duplicate id and manifest problems", as
   }).replace(/kn-[0-9a-f-]{36}/, newKnowledgeId());
   const firstId = /id: (kn-[0-9a-f-]{36})/.exec(duplicate)?.[1];
   if (firstId) {
-    await put(vault.root, `wiki/methods/${firstId}.md`, duplicate);
-    await put(vault.root, `wiki/topics/${firstId}.md`, duplicate);
+    await put(vault.root, knowledgePath("method", firstId, "copy"), duplicate);
+    await put(vault.root, knowledgePath("topic", firstId, "copy"), duplicate);
   }
   report = await vault.services.lintService.lint({ scope: "vault" });
   assert.ok(report.errors.some((error) => error.code === "ID_DUPLICATE"), JSON.stringify(report.errors));
@@ -87,7 +122,7 @@ test("vault lint reports hash, original, duplicate id and manifest problems", as
       {
         id: sourceId,
         kind: "source",
-        path: `sources/${sourceId}/${sourceId}.md`,
+        path: sourcePath,
         schema_version: 1,
       },
       {

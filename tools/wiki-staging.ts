@@ -35,6 +35,12 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
       id: Type.Optional(Type.String({ description: "Published id for updates, or the id an earlier write returned" })),
       type: Type.Optional(Type.String({ description: "Knowledge type: concept, method, topic, question" })),
       target: Type.Optional(Type.String({ description: "Map name or explicit target for map candidates" })),
+      slug: Type.Optional(
+        Type.String({
+          description:
+            "Readable file-name half, English words, e.g. 'motor imagery'. Defaults to the note's title; required when the title has no Latin letters.",
+        }),
+      ),
       content: Type.String({ description: "Complete Markdown file, including YAML frontmatter" }),
       run_id: Type.Optional(Type.String({ description: "Ingest run id; defaults to the active run" })),
     }),
@@ -56,6 +62,7 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
           ...(params.id ? { id: params.id } : {}),
           ...(type !== undefined ? { type: type as KnowledgeType } : {}),
           ...(params.target ? { target: params.target } : {}),
+          ...(params.slug ? { slug: params.slug } : {}),
         },
         params.run_id,
       );
@@ -109,15 +116,30 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     promptSnippet: "wiki_allocate_id reserves a knowledge id before the note exists",
     parameters: Type.Object({
       type: Type.String({ description: "Knowledge type: concept, method, topic, question" }),
+      slug: Type.Optional(
+        Type.String({ description: "English words for the file name, when the title has no Latin letters" }),
+      ),
       run_id: Type.Optional(Type.String()),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const services = await cache.get(ctx);
       const type = params.type;
       if (!isKnowledgeType(type)) throw new Error("type must be concept, method, topic or question");
-      const allocated = await services.ingestService.allocateKnowledgeId(type, params.run_id);
+      const allocated = await services.ingestService.allocateKnowledgeId(
+        type,
+        params.run_id,
+        params.slug,
+      );
       return {
-        content: [{ type: "text", text: `id: ${allocated.id}\ntarget: ${allocated.target}` }],
+        content: [
+          {
+            type: "text",
+            text: [
+              `id: ${allocated.id}`,
+              allocated.target ? `target: ${allocated.target}` : "target: decided when you write the note",
+            ].join("\n"),
+          },
+        ],
         details: allocated,
       };
     },
@@ -128,7 +150,7 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     label: "Wiki Stage Read",
     description: "Read back a staged candidate by target path or staged path.",
     parameters: Type.Object({
-      target: Type.Optional(Type.String({ description: "Vault-relative target path, e.g. wiki/concepts/kn-....md" })),
+      target: Type.Optional(Type.String({ description: "Vault-relative target path, e.g. wiki/concepts/kn-motor-imagery-<tail>.md" })),
       path: Type.Optional(Type.String({ description: "Staged path inside the run, e.g. changes/wiki/..." })),
       run_id: Type.Optional(Type.String()),
     }),

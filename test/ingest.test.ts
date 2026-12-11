@@ -1,13 +1,77 @@
 import assert from "node:assert/strict";
 import { chmod, readdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts";
+
+/** The directory a run's source note lives in, read from its staged target. */
+function sourceDirOf(changes: Array<{ kind: string; target: string }>, fallbackId: string): string {
+  const target = changes.find((change) => change.kind === "source")?.target;
+  return target ? target.split("/").slice(0, 2).join("/") : `sources/${fallbackId}`;
+}
 
 const DOCUMENT = `# Neural Relational Inference
 
 A paper about learning interaction graphs with a graph neural network.
 `;
+
+test("rewriting a staged note with a new title keeps one candidate and one name", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const ingest = vault.services.ingestService;
+
+  await vault.writeInbox("nri.md", DOCUMENT);
+  const run = await ingest.prepareNext();
+  assert.equal(run.kind, "prepared");
+  if (run.kind !== "prepared") return;
+  await ingest.stage({
+    kind: "source",
+    action: "create",
+    content: sourceMarkdown({
+      id: run.source_id,
+      title: "Neural Relational Inference",
+      sha256: run.input_sha256,
+      originalFile: run.input_original_name,
+    }),
+  });
+
+  const note = await ingest.allocateKnowledgeId("concept");
+  const first = await ingest.stage({
+    kind: "knowledge",
+    action: "create",
+    type: "concept",
+    id: note.id,
+    content: knowledgeMarkdown({
+      id: note.id,
+      type: "concept",
+      title: "Interaction graph",
+      sourceRefs: [run.source_id],
+    }),
+  });
+  // The writer rewrites the same candidate with a better title.
+  const second = await ingest.stage({
+    kind: "knowledge",
+    action: "create",
+    type: "concept",
+    id: note.id,
+    content: knowledgeMarkdown({
+      id: note.id,
+      type: "concept",
+      title: "Latent interaction graph",
+      sourceRefs: [run.source_id],
+    }),
+  });
+
+  assert.equal(second.target, first.target, "the file name is fixed by the first write");
+  const staged = (await ingest.listStage(run.run_id)).changes.filter((change) => change.id === note.id);
+  assert.equal(staged.length, 1, "one candidate per id, not one per title");
+
+  const committed = await ingest.commit(run.run_id);
+  assert.equal(committed.ok, true, committed.ok ? "" : JSON.stringify(committed.report?.errors));
+  const published = await vault.services.vault.snapshot();
+  assert.equal(published.knowledge.length, 1);
+  assert.match(published.knowledge[0]?.path ?? "", /kn-interaction-graph-/);
+});
 
 test("ingest publishes source and knowledge only after lint passes", async (t) => {
   const vault = await makeVault();
@@ -61,9 +125,10 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
   assert.equal(snapshot.knowledge.length, 1);
   assert.equal(snapshot.knowledge[0]?.frontmatter.source_refs?.[0], run.source_id);
 
-  const sourceDir = join(vault.root, "sources", run.source_id);
+  const sourcePath = snapshot.sources[0]?.path ?? "";
+  const sourceDir = join(vault.root, dirname(sourcePath));
   const stored = await readdir(sourceDir);
-  assert.deepEqual(stored.sort(), [run.input_original_name, `${run.source_id}.md`].sort());
+  assert.deepEqual(stored.sort(), [run.input_original_name, basename(sourcePath)].sort());
   assert.equal(await readFile(join(sourceDir, run.input_original_name), "utf8"), DOCUMENT);
   // The inbox is a log of imported material: the file stays, byte for byte.
   assert.deepEqual(await readdir(join(vault.root, "inbox")), ["nri.md"]);
@@ -236,7 +301,7 @@ test("recovery rolls a crashed commit forward from the journal", async (t) => {
       originals: [
         {
           from: run.input_path,
-          to: `sources/${run.source_id}/${run.input_original_name}`,
+          to: `${sourceDirOf(changes, run.source_id)}/${run.input_original_name}`,
         },
       ],
       input_path: run.input_path,
@@ -331,7 +396,9 @@ test("recovery rolls back when a staged candidate is gone", async (t) => {
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       steps,
-      originals: [{ from: run.input_path, to: `sources/${run.source_id}/${run.input_original_name}` }],
+      originals: [
+        { from: run.input_path, to: `${sourceDirOf(changes, run.source_id)}/${run.input_original_name}` },
+      ],
       input_path: run.input_path,
       input_sha256: run.input_sha256,
       source_id: run.source_id,

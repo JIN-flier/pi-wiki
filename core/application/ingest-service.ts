@@ -15,6 +15,8 @@ import {
   mapPath,
   newKnowledgeId,
   newSourceId,
+  parseEntityStem,
+  slugify,
   sourceDocPath,
   sourceOriginalPath,
   uuidv7,
@@ -73,6 +75,8 @@ export interface StageRequest {
   type?: KnowledgeType;
   /** Explicit name or path for map candidates. */
   target?: string;
+  /** Readable half of the file name when the title has no Latin letters. */
+  slug?: string;
   content: string;
 }
 
@@ -225,7 +229,11 @@ export class IngestService {
     }
     if (!request.content.trim()) throw new Error("candidate content is empty");
 
-    const target = await this.resolveTarget(request, state, workspace);
+    // The first write fixes the file name. A rewrite of the same id reuses it,
+    // so an edited title cannot leave a second candidate for one id behind.
+    const target =
+      (await this.stagedTargetFor(request.id, workspace)) ??
+      (await this.resolveTarget(request, state, workspace));
     const published = await this.vault.read(target);
     const action: ChangeAction = request.action === "update" ? "update" : "create";
     if (action === "update" && !published) throw new Error(`${target} is not in the vault; stage it as create`);
@@ -258,11 +266,18 @@ export class IngestService {
     return { run_id: state.run_id, status: state.status, changes: await workspace.listChanges() };
   }
 
-  /** Allocate a knowledge id before the note is written, so it can be linked. */
+  /**
+   * Allocate a knowledge id before the note is written, so it can be linked.
+   *
+   * `target` is advisory: it is derived from the `type` and, when given, the
+   * `slug`. `stage` decides the real name from the candidate's title, so a slug
+   * passed here and a title passed there can disagree; the staged target wins.
+   */
   async allocateKnowledgeId(
     type: KnowledgeType,
     runId?: string,
-  ): Promise<{ id: string; target: string }> {
+    slug?: string,
+  ): Promise<{ id: string; target?: string }> {
     const { workspace, state } = await this.loadRun(runId);
     if (!OPEN_STATUSES.includes(state.status)) {
       throw new Error(`run ${state.run_id} is ${state.status}; cannot allocate ids`);
@@ -271,7 +286,8 @@ export class IngestService {
     state.allocated_ids = [...(state.allocated_ids ?? []), id];
     state.updated_at = new Date().toISOString();
     await workspace.saveState(state);
-    return { id, target: knowledgePath(type, id) };
+    const readable = normalizeSlug(slug);
+    return readable ? { id, target: knowledgePath(type, id, readable) } : { id };
   }
 
   async readStage(stagedPath: string, runId?: string): Promise<string | null> {
@@ -352,6 +368,15 @@ export class IngestService {
       contents.set(change.target, text);
     }
 
+    const sourceChange = changes.find((change) => change.kind === "source");
+    const sourceOriginalTarget = sourceChange
+      ? sourceOriginalPath(
+          state.source_id,
+          state.input_original_name,
+          slugOfTarget(sourceChange.target),
+        )
+      : undefined;
+
     const backupDir = this.backupDir(state.run_id);
     const steps: JournalStep[] = changes.map((change) => {
       const step: JournalStep = {
@@ -369,9 +394,9 @@ export class IngestService {
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       steps,
-      originals: [
-        { from: state.input_path, to: sourceOriginalPath(state.source_id, state.input_original_name) },
-      ],
+      originals: sourceOriginalTarget
+        ? [{ from: state.input_path, to: sourceOriginalTarget }]
+        : [],
       input_path: state.input_path,
       input_sha256: state.input_sha256,
       source_id: state.source_id,
@@ -548,14 +573,17 @@ export class IngestService {
     const entries = new Map<string, ManifestEntry>();
     for (const entry of [...current.sources, ...current.knowledge]) entries.set(entry.id, entry);
 
-    entries.set(state.source_id, {
-      id: state.source_id,
-      kind: "source",
-      path: sourceDocPath(state.source_id),
-      sha256: state.input_sha256,
-      ingested_at: new Date().toISOString().slice(0, 10),
-      schema_version: this.config.schemaVersion,
-    });
+    const sourceChange = changes.find((change) => change.kind === "source");
+    if (sourceChange) {
+      entries.set(state.source_id, {
+        id: state.source_id,
+        kind: "source",
+        path: sourceChange.target,
+        sha256: state.input_sha256,
+        ingested_at: new Date().toISOString().slice(0, 10),
+        schema_version: this.config.schemaVersion,
+      });
+    }
 
     for (const change of changes) {
       if (change.kind !== "knowledge") continue;
@@ -596,6 +624,15 @@ export class IngestService {
     }
   }
 
+  private async stagedTargetFor(
+    id: string | undefined,
+    workspace: IngestWorkspace,
+  ): Promise<string | undefined> {
+    if (!id) return undefined;
+    const staged = await workspace.listChanges();
+    return staged.find((change) => change.id === id)?.target;
+  }
+
   private async resolveTarget(
     request: StageRequest,
     state: IngestState,
@@ -603,7 +640,7 @@ export class IngestService {
   ): Promise<string> {
     switch (request.kind) {
       case "source":
-        return sourceDocPath(state.source_id);
+        return sourceDocPath(state.source_id, this.slugFor(request));
       case "index":
         return INDEX_DOC_PATH;
       case "map":
@@ -613,6 +650,22 @@ export class IngestService {
     }
   }
 
+  /**
+   * The readable half of a file name: an explicit slug wins, otherwise the
+   * title is slugified. A title with no Latin letters has no readable form, so
+   * the caller must supply one rather than ship `kn-<tail>`.
+   */
+  private slugFor(request: StageRequest): string {
+    const explicit = normalizeSlug(request.slug);
+    if (explicit) return explicit;
+    const title = parseMarkdown(request.content).frontmatter.title;
+    const derived = typeof title === "string" ? slugify(title) : "";
+    if (!derived) {
+      throw new Error("this title has no Latin letters; pass slug with an English rendering of the title");
+    }
+    return derived;
+  }
+
   private async resolveKnowledgeTarget(
     request: StageRequest,
     workspace: IngestWorkspace,
@@ -620,12 +673,12 @@ export class IngestService {
   ): Promise<string> {
     if (request.action === "update") {
       if (!request.id) throw new Error("knowledge updates need the published id");
-      const type = await this.publishedType(request.id, request.type);
-      return knowledgePath(type, request.id);
+      return this.publishedPath(request.id);
     }
     if (!isKnowledgeType(request.type)) {
       throw new Error("knowledge candidates need a type: concept, method, topic or question");
     }
+    const slug = this.slugFor(request);
     if (request.id) {
       const staged = await workspace.listChanges();
       const known =
@@ -636,17 +689,22 @@ export class IngestService {
           `unknown knowledge id ${request.id}; call wiki_allocate_id first and pass the id it returns`,
         );
       }
-      return knowledgePath(request.type, request.id);
+      return knowledgePath(request.type, request.id, slug);
     }
-    return knowledgePath(request.type, newKnowledgeId());
+    return knowledgePath(request.type, newKnowledgeId(), slug);
   }
 
-  private async publishedType(id: string, requested?: KnowledgeType): Promise<KnowledgeType> {
-    if (isKnowledgeType(requested)) return requested;
+  /**
+   * Updates keep the path a note was published at. Deriving it again from the
+   * title would rename the file on every wording change, and two places do
+   * derive names: `slugFor` for a first write, and `slugOfTarget` for a staged
+   * candidate. Both are wrong for an entity that already has a file.
+   */
+  private async publishedPath(id: string): Promise<string> {
     const snapshot = await this.vault.snapshot();
     const note = snapshot.knowledge.find((candidate) => candidate.id === id);
-    if (note && isKnowledgeType(note.frontmatter.type)) return note.frontmatter.type;
-    throw new Error(`cannot determine the type of ${id}`);
+    if (note) return note.path;
+    throw new Error(`cannot find published knowledge ${id}`);
   }
 
   private async loadRun(runId?: string): Promise<{ workspace: IngestWorkspace; state: IngestState }> {
@@ -749,6 +807,20 @@ function mapPathFor(request: StageRequest): string {
 
 function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "original";
+}
+
+/** An explicit slug is normalised, never accepted verbatim. */
+function normalizeSlug(slug: string | undefined): string {
+  if (!slug) return "";
+  if (!/^[A-Za-z0-9][A-Za-z0-9 -]*$/.test(slug)) {
+    throw new Error(`slug ${JSON.stringify(slug)} must be ASCII letters, digits, spaces or hyphens`);
+  }
+  return slugify(slug);
+}
+
+/** The frozen slug of a staged target like `wiki/methods/kn-<slug>-<tail>.md`. */
+function slugOfTarget(target: string): string {
+  return parseEntityStem(basename(target).replace(/\.md$/, ""))?.slug ?? "";
 }
 
 function messageOf(error: unknown): string {
