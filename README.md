@@ -10,7 +10,7 @@ derived and rebuildable.
 ## Quick start
 
 ```bash
-pi install ./            # or: pi -e ./index.ts
+pi install https://github.com/JIN-flier/pi-wiki.git    # or pi install ./
 ```
 
 Then, inside a vault (this repository is one):
@@ -52,26 +52,26 @@ the ledger are tracked, so a clone keeps its retry state.
 
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `/wiki-init` | Takes no arguments. Copies `template/` into the current directory, in place, and calls no model. A directory that is not empty is refused with the blocking entries named and nothing written; an existing complete vault is reported and left alone |
-| `/wiki-ingest` | Takes no arguments. `IngestService.prepareNext` opens a run for the next new inbox file and hands it to the `wiki-ingest` skill; the skill calls `wiki_ingest_next` until Core reports `done` |
-| `/wiki-query <question> [--top-k N]` | Runs enabled retrievers, fuses with RRF, builds cited context, asks the agent to answer from it |
+| Command                              | What it does                                                                                                                                                                                                                                         |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/wiki-init`                         | Takes no arguments. Copies `template/` into the current directory, in place, and calls no model. A directory that is not empty is refused with the blocking entries named and nothing written; an existing complete vault is reported and left alone |
+| `/wiki-ingest`                       | Takes no arguments. `IngestService.prepareNext` opens a run for the next new inbox file and hands it to the `wiki-ingest` skill; the skill calls `wiki_ingest_next` until Core reports `done`                                                        |
+| `/wiki-query <question> [--top-k N]` | Runs enabled retrievers, fuses with RRF, builds cited context, asks the agent to answer from it                                                                                                                                                      |
 
 ## Tools
 
-| Tool | Purpose |
-|---|---|
-| `wiki_allocate_id` | Reserve a knowledge id and target path before the note exists |
-| `wiki_stage_write` | Write one candidate into the active staging run |
-| `wiki_stage_read` / `wiki_stage_list` | Read back candidates |
-| `wiki_search` | Hybrid search over published knowledge, used for merge decisions |
-| `wiki_read` | Read one published entity, frontmatter included |
-| `wiki_lint` | Deterministic checks, `scope: staged` or `vault` |
-| `wiki_ingest_next` | Open the next new inbox file, or report `done` |
-| `wiki_commit` | Re-runs lint, then publishes, updates manifest, syncs index; leaves the inbox file untouched |
-| `wiki_abandon` | Discard a run that will not be committed |
-| `wiki_index` | `sync` or `rebuild` the index |
+| Tool                                  | Purpose                                                                                      |
+| ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `wiki_allocate_id`                    | Reserve a knowledge id and target path before the note exists                                |
+| `wiki_stage_write`                    | Write one candidate into the active staging run                                              |
+| `wiki_stage_read` / `wiki_stage_list` | Read back candidates                                                                         |
+| `wiki_search`                         | Hybrid search over published knowledge, used for merge decisions                             |
+| `wiki_read`                           | Read one published entity, frontmatter included                                              |
+| `wiki_lint`                           | Deterministic checks, `scope: staged` or `vault`                                             |
+| `wiki_ingest_next`                    | Open the next new inbox file, or report `done`                                               |
+| `wiki_commit`                         | Re-runs lint, then publishes, updates manifest, syncs index; leaves the inbox file untouched |
+| `wiki_abandon`                        | Discard a run that will not be committed                                                     |
+| `wiki_index`                          | `sync` or `rebuild` the index                                                                |
 
 ## Architecture
 
@@ -136,7 +136,7 @@ Core never imports Pi or the model API. Dependency wiring lives in
 write:
 
 ```json
-{ "libraries": [ { "path": "../notes", "label": "notes" } ] }
+{ "libraries": [{ "path": "../notes", "label": "notes" }] }
 ```
 
 - `path` is absolute, or relative to the config file's own directory.
@@ -218,3 +218,15 @@ services with hand-written candidates in place of model output.
   writer only ever copies into an empty directory. Runtime state is excluded from
   the copy (`DERIVED_VAULT_PATHS`) instead of trusting the template working tree,
   because running Pi inside this package writes `template/.wiki/index.db`.
+
+## Acknowledgments
+
+- [Pi / pi-mono](https://github.com/badlogic/pi-mono) (Mario Zechner, badlogic) — the coding agent harness,
+  Extension API and example extensions this package plugs into.
+- [Andrej Karpathy, "LLM Wiki"](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) — the raw/ → wiki/ → schema pattern and the
+  index.md workflow that inspired this design.
+- [nvk/llm-wiki](https://github.com/nvk/llm-wiki.git)
+
+## License
+
+MIT
