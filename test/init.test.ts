@@ -9,13 +9,10 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test } from "node:test";
-import { TEMPLATE_ROOT, createServices } from "../core/bootstrap/create-services.ts";
-import {
-  DERIVED_VAULT_PATHS,
-  describeInit,
-  initialiseVault,
-  isCompleteVault,
-} from "../core/application/init-service.ts";
+import { createServices } from "../core/bootstrap/create-services.ts";
+import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
+import { isInitialisedVault } from "../core/domain/vault-layout.ts";
+import { DERIVED_VAULT_PATHS, describeInit, initialiseVault } from "../core/application/init-service.ts";
 import { registerInitCommand } from "../commands/wiki-init.ts";
 import { commandContext, fakePi } from "./helpers/pi.ts";
 import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
@@ -55,6 +52,7 @@ test("wiki-init initialises the current directory in place, without a model call
   assert.match(notices[0] ?? "", /Initialised a wiki vault at /);
   assert.deepEqual((await readdir(dir)).sort(), [
     ".gitignore",
+    ".obsidian",
     ".wiki",
     "inbox",
     "index.md",
@@ -64,7 +62,7 @@ test("wiki-init initialises the current directory in place, without a model call
   ]);
   // No service container was constructed: constructing one creates index.db.
   assert.equal(existsSync(join(dir, ".wiki", "index.db")), false);
-  assert.equal(isCompleteVault(dir), true);
+  assert.equal(isInitialisedVault(dir), true);
 });
 
 test("the initialised directory equals the shipped template and holds no runtime state", async (t) => {

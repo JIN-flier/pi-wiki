@@ -6,7 +6,7 @@
  * into the directory and that would make the target non-empty.
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { TEMPLATE_ROOT } from "../core/bootstrap/create-services.ts";
+import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
 import { describeInit, initialiseVault } from "../core/application/init-service.ts";
 import { notify } from "./wiki-ingest.ts";
 

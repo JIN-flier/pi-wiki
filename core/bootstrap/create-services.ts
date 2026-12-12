@@ -1,11 +1,8 @@
 /**
  * Composition root. This is the only place that knows which concrete adapter
- * implements which port, and the only place that reads config.yaml.
+ * implements which port, for a vault this process owns and may write to.
  */
-import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MarkdownVault } from "../adapters/markdown/markdown-vault.ts";
 import { StagingWorkspace } from "../adapters/markdown/staging-workspace.ts";
@@ -23,65 +20,9 @@ import { LintService } from "../application/lint-service.ts";
 import { ContextBuilder } from "../application/context-builder.ts";
 import { QueryService } from "../application/query-service.ts";
 import type { RetrieverRegistration } from "../application/query-service.ts";
+import { loadConfig, type WikiConfig } from "./config.ts";
+import { resolveVaultRoot } from "./libraries.ts";
 import type { IngestState, IngestWorkspace } from "../ports/ingest-workspace.ts";
-
-export interface RetrievalConfigEntry {
-  enabled?: boolean;
-  top_k?: number;
-}
-
-export interface WikiConfig {
-  vault: { root: string };
-  paths: {
-    inbox: string;
-    sources: string;
-    wiki: string;
-    maps: string;
-    staging: string;
-    transactions: string;
-  };
-  index: { provider: string; database: string };
-  retrieval: {
-    retrievers: Record<string, RetrievalConfigEntry>;
-    fusion: { strategy: string; rrf_k: number };
-    fused_top_k: number;
-  };
-  ingest: {
-    max_lint_retries: number;
-    max_attempts: number;
-    recover_incomplete_runs: boolean;
-    keep_transactions: boolean;
-  };
-  schema: { version: number };
-}
-
-export const DEFAULT_CONFIG: WikiConfig = {
-  vault: { root: "." },
-  paths: {
-    inbox: "inbox",
-    sources: "sources",
-    wiki: "wiki",
-    maps: "maps",
-    staging: ".wiki/staging",
-    transactions: ".wiki/transactions",
-  },
-  index: { provider: "qmd", database: ".wiki/index.db" },
-  retrieval: {
-    retrievers: {
-      bm25: { enabled: true, top_k: 20 },
-      wiki: { enabled: true, top_k: 20 },
-    },
-    fusion: { strategy: "rrf", rrf_k: 60 },
-    fused_top_k: 10,
-  },
-  ingest: {
-    max_lint_retries: 3,
-    max_attempts: 2,
-    recover_incomplete_runs: true,
-    keep_transactions: false,
-  },
-  schema: { version: 1 },
-};
 
 export interface WikiServices {
   root: string;
@@ -101,56 +42,7 @@ export interface WikiServices {
   close(): void;
 }
 
-const PACKAGE_ROOT = resolve(import.meta.dirname, "..", "..");
-
-/** Vault skeleton shipped with the package. A new knowledge base is a copy of it. */
-export const TEMPLATE_ROOT = join(PACKAGE_ROOT, "template");
-
-/**
- * A vault is a directory with `.wiki/config.yaml`.
- * Explicit root wins, then PI_WIKI_ROOT, then the current project. Inside this
- * package there is no vault of its own, so the shipped template is the default.
- */
-export function resolveVaultRoot(cwd: string, override?: string): string {
-  if (override) return resolve(override);
-  const fromEnv = process.env.PI_WIKI_ROOT;
-  if (fromEnv) return resolve(fromEnv);
-  if (looksLikeVault(cwd)) return resolve(cwd);
-  if (isInside(PACKAGE_ROOT, cwd) && looksLikeVault(TEMPLATE_ROOT)) return TEMPLATE_ROOT;
-  return resolve(cwd);
-}
-
-function looksLikeVault(root: string): boolean {
-  return existsSync(join(root, ".wiki", "config.yaml"));
-}
-
-function isInside(parent: string, child: string): boolean {
-  const rel = relative(parent, resolve(child));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-export async function loadConfig(root: string): Promise<WikiConfig> {
-  const file = join(root, ".wiki", "config.yaml");
-  let parsed: Partial<WikiConfig> = {};
-  try {
-    parsed = (parseYaml(await readFile(file, "utf8")) ?? {}) as Partial<WikiConfig>;
-  } catch {
-    // No config file is a valid state: the defaults describe the vault layout.
-  }
-  return {
-    vault: { ...DEFAULT_CONFIG.vault, ...parsed.vault },
-    paths: { ...DEFAULT_CONFIG.paths, ...parsed.paths },
-    index: { ...DEFAULT_CONFIG.index, ...parsed.index },
-    retrieval: {
-      retrievers: { ...DEFAULT_CONFIG.retrieval.retrievers, ...parsed.retrieval?.retrievers },
-      fusion: { ...DEFAULT_CONFIG.retrieval.fusion, ...parsed.retrieval?.fusion },
-      fused_top_k: parsed.retrieval?.fused_top_k ?? DEFAULT_CONFIG.retrieval.fused_top_k,
-    },
-    ingest: { ...DEFAULT_CONFIG.ingest, ...parsed.ingest },
-    schema: { ...DEFAULT_CONFIG.schema, ...parsed.schema },
-  };
-}
-
+/** Where a run's staging workspace lives, from the vault's own config. */
 function workspaceDir(root: string, config: WikiConfig): string {
   return join(root, config.paths.staging);
 }

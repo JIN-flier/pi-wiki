@@ -3,7 +3,9 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createServices, resolveVaultRoot, TEMPLATE_ROOT } from "../core/bootstrap/create-services.ts";
+import { createServices } from "../core/bootstrap/create-services.ts";
+import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
+import { resolveVaultRoot } from "../core/bootstrap/libraries.ts";
 import { initialiseVault } from "../core/application/init-service.ts";
 import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
 
@@ -11,7 +13,7 @@ const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
 
 test("template holds the whole vault and nothing else", async () => {
   const entries = (await readdir(TEMPLATE_ROOT)).sort();
-  assert.deepEqual(entries, [".gitignore", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
+  assert.deepEqual(entries, [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
   assert.ok((await readdir(join(TEMPLATE_ROOT, "wiki"))).includes("concepts"));
   assert.ok((await readdir(join(TEMPLATE_ROOT, ".wiki"))).includes("config.yaml"));
 });
@@ -33,7 +35,7 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
   const target = join(scratch, "my-knowledge-base");
   const created = await initialiseVault(target, { templateRoot: TEMPLATE_ROOT });
   assert.equal(created.kind, "initialised");
-  assert.deepEqual(created.entries, [".gitignore", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
+  assert.deepEqual(created.entries, [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
 
   const services = await createServices({ root: target });
   t.after(() => services.close());
