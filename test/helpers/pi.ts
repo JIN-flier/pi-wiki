@@ -40,10 +40,11 @@ export function fakePi(): {
   return { pi, tools, commands, sent, notices };
 }
 
-export function commandContext(root: string, notices: string[] = []): unknown {
+export function commandContext(root: string, notices: string[] = [], trusted = true): unknown {
   return {
     cwd: root,
     hasUI: true,
+    isProjectTrusted: () => trusted,
     ui: {
       notify: (message: string) => {
         notices.push(message);

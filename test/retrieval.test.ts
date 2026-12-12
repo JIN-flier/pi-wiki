@@ -80,6 +80,7 @@ test("bm25 and wiki retrievers fuse without losing provenance", async (t) => {
 
   const conceptHit = result.hits.find((hit) => hit.id === conceptId);
   assert.ok(conceptHit);
+  assert.ok(result.hits.every((hit) => hit.library === "local"), "every hit names its library");
   assert.deepEqual(conceptHit.retrievedBy, ["bm25", "wiki"]);
   assert.equal(result.hits.filter((hit) => hit.id === conceptId).length, 1);
 
@@ -105,19 +106,23 @@ test("disabling a retriever still answers from the other one", async (t) => {
   const { QmdStore } = await import("../core/adapters/qmd/qmd-indexer.ts");
   const { ContextBuilder } = await import("../core/application/context-builder.ts");
   const { QueryService } = await import("../core/application/query-service.ts");
-  const store = new QmdStore(join(vault.root, ".wiki/index.db"));
+  const { RetrievalService } = await import("../core/application/retrieval-service.ts");
+  const { VaultEntityResolver } = await import("../core/adapters/markdown/vault-entity-resolver.ts");
+  const store = QmdStore.create(join(vault.root, ".wiki/index.db"));
   const query = new QueryService(
-    [
-      {
-        retriever: new QmdRetriever(store, 10),
-        topK: 10,
-        enabled: true,
-      },
-      { retriever: fakeRetriever("unused", []), topK: 10, enabled: false },
-    ],
-    new RrfFusion(60),
-    new ContextBuilder(vault.services.vault),
-    { fusedTopK: 5 },
+    new RetrievalService(
+      [
+        {
+          retriever: new QmdRetriever(store, 10),
+          topK: 10,
+          enabled: true,
+        },
+        { retriever: fakeRetriever("unused", []), topK: 10, enabled: false },
+      ],
+      new RrfFusion(60),
+      { fusedTopK: 5 },
+    ),
+    new ContextBuilder(new VaultEntityResolver("local", vault.services.vault)),
   );
   const result = await query.query("Neural Relational Inference", { topK: 5 });
   assert.deepEqual(result.failures, []);
@@ -132,11 +137,16 @@ test("a new retriever plugs in without touching the query service", async (t) =>
 
   const { ContextBuilder } = await import("../core/application/context-builder.ts");
   const { QueryService } = await import("../core/application/query-service.ts");
+  const { RetrievalService } = await import("../core/application/retrieval-service.ts");
+  const { VaultEntityResolver } = await import("../core/adapters/markdown/vault-entity-resolver.ts");
+  const resolver = new VaultEntityResolver("local", vault.services.vault);
   const query = new QueryService(
-    [{ retriever: fakeRetriever("test", [conceptId]), topK: 5, enabled: true }],
-    new RrfFusion(60),
-    new ContextBuilder(vault.services.vault),
-    { fusedTopK: 5 },
+    new RetrievalService(
+      [{ retriever: fakeRetriever("test", [conceptId]), topK: 5, enabled: true }],
+      new RrfFusion(60),
+      { fusedTopK: 5 },
+    ),
+    new ContextBuilder(resolver),
   );
   const result = await query.query("anything", { topK: 5 });
   assert.equal(result.hits.length, 1);
@@ -144,9 +154,11 @@ test("a new retriever plugs in without touching the query service", async (t) =>
   assert.equal(result.hits[0]?.rank, 1);
 
   const failing = new QueryService(
-    [{ retriever: { name: "boom", search: async () => Promise.reject(new Error("nope")) }, topK: 5, enabled: true }],
-    new RrfFusion(60),
-    new ContextBuilder(vault.services.vault),
+    new RetrievalService(
+      [{ retriever: { name: "boom", search: async () => Promise.reject(new Error("nope")) }, topK: 5, enabled: true }],
+      new RrfFusion(60),
+    ),
+    new ContextBuilder(resolver),
   );
   const degraded = await failing.query("anything");
   assert.equal(degraded.hits.length, 0);
@@ -178,6 +190,7 @@ test("index sync follows markdown and drops deleted notes", async (t) => {
 test("rrf ranks by reciprocal rank and keeps every retriever name", () => {
   const fusion = new RrfFusion(60);
   const hit = (id: string, rank: number, name: string): RetrievalHit => ({
+    library: "local",
     id,
     entityType: "knowledge",
     rank,
@@ -203,6 +216,7 @@ function fakeRetriever(name: string, ids: string[]) {
     name,
     async search() {
       return ids.map((id, index) => ({
+        library: "local",
         id,
         entityType: "knowledge" as const,
         rank: index + 1,

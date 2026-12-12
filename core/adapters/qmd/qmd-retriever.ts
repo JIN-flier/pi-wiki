@@ -11,20 +11,23 @@ export class QmdRetriever implements Retriever {
 
   private readonly store: QmdStore;
   private readonly defaultTopK: number;
+  private readonly library: string;
 
-  constructor(store: QmdStore, defaultTopK = 20) {
+  constructor(store: QmdStore, defaultTopK = 20, library = "local") {
     this.store = store;
     this.defaultTopK = defaultTopK;
+    this.library = library;
   }
 
   async search(query: string, options: RetrievalOptions = {}): Promise<RetrievalHit[]> {
     const rows = this.store.search(query, options.topK ?? this.defaultTopK);
-    return rows.map((row, index) => toHit(row, index, this.name));
+    return rows.map((row, index) => toHit(row, index, this.name, this.library));
   }
 }
 
-function toHit(row: SearchRow, index: number, retrieverName: string): RetrievalHit {
+function toHit(row: SearchRow, index: number, retrieverName: string, library: string): RetrievalHit {
   return {
+    library,
     id: row.id,
     entityType: row.entityType,
     rank: index + 1,

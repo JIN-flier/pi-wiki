@@ -6,10 +6,10 @@
  * cannot drift apart. No model is involved and nothing is written before the
  * target has been classified, so a refusal leaves the directory byte-identical.
  */
-import { existsSync } from "node:fs";
 import { mkdir, readdir, rename, rm, cp } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
+import { isInitialisedVault } from "../domain/vault-layout.ts";
 
 /**
  * Runtime state the vault derives for itself. A template copied from a working
@@ -23,16 +23,6 @@ export const DERIVED_VAULT_PATHS: readonly string[] = [
   ".wiki/ingest-ledger.json",
   ".wiki/staging",
   ".wiki/transactions",
-];
-
-/** All of these must exist for a directory to count as an initialised vault. */
-const VAULT_MARKERS: readonly string[] = [
-  ".wiki/config.yaml",
-  "index.md",
-  "inbox",
-  "sources",
-  "wiki",
-  "maps",
 ];
 
 export type InitOutcome =
@@ -92,11 +82,6 @@ export function isDerivedVaultPath(path: string): boolean {
   );
 }
 
-/** A half-copied directory has the markers missing and is therefore not a vault. */
-export function isCompleteVault(root: string): boolean {
-  return VAULT_MARKERS.every((marker) => existsSync(join(root, marker)));
-}
-
 async function classify(root: string): Promise<Classification> {
   let entries: string[];
   try {
@@ -106,7 +91,7 @@ async function classify(root: string): Promise<Classification> {
     throw error;
   }
   if (entries.length === 0) return { kind: "empty" };
-  return isCompleteVault(root) ? { kind: "vault", entries } : { kind: "occupied", entries };
+  return isInitialisedVault(root) ? { kind: "vault", entries } : { kind: "occupied", entries };
 }
 
 async function copyTemplate(source: string, destination: string, prefix = ""): Promise<void> {

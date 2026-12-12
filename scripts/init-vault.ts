@@ -9,7 +9,7 @@
  * Runtime state (index.db, manifest, ledger, staging, transactions) is never copied.
  */
 import { resolve } from "node:path";
-import { TEMPLATE_ROOT } from "../core/bootstrap/create-services.ts";
+import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
 import { describeInit, initialiseVault } from "../core/application/init-service.ts";
 
 const invokedDirectly =
