@@ -128,21 +128,51 @@ Core never imports Pi or the model API. Dependency wiring lives in
 
 `.wiki/config.yaml` controls paths, retrievers (`enabled`, `top_k`), fusion
 (`rrf_k`, `fused_top_k`), ingest limits, and the schema version. Defaults live in
-`core/bootstrap/create-services.ts`; a missing config file is valid.
+`core/bootstrap/config.ts`; a missing config file is valid.
+
+### Answering from other vaults
+
+`.pi/pi-wiki.json` in a project lists vaults this project may read but never
+write:
+
+```json
+{ "libraries": [ { "path": "../notes", "label": "notes" } ] }
+```
+
+- `path` is absolute, or relative to the config file's own directory.
+- `label` is the citation name and the library id inside a prompt
+  (`[[notes:kn-...]]`); it defaults to the folder name.
+- The project's own vault is included whenever it exists. With one library the
+  prompt keeps the plain `[[kn-...]]` form.
+- A linked vault is opened read-only: `QmdStore.openExisting` refuses to create a
+  missing index, and `createQueryContainer` holds no manifest, journal, ledger,
+  staging, lint or ingest code. A linked vault without an index still answers
+  from Markdown and the command says so.
+- A missing path, a directory that is not a vault, an incompatible schema, a
+  duplicate label and an untrusted project are each reported and skipped; the
+  rest of the answer stands.
+- `/wiki-query` fuses every library. `/wiki-ingest`, `/wiki-init` and the
+  `wiki_search` tool stay on the project's own vault.
 
 ## Verification status
 
 Proven by running:
 
-- `npm test` — 53 tests: ingest end-to-end, queue planning, a batch run over four
+- `npm test` — 86 tests: ingest end-to-end, queue planning, a batch run over four
   inbox files, duplicate detection, lint failure
   blocks commit, staged isolation, retry/lint reporting, crash roll-forward,
   rollback, manifest rebuild, vault lint (hash, original, duplicate id, manifest,
   dangling link), staging workspace behaviour, BM25 + wiki retrieval and RRF,
   adding or disabling a retriever, index sync after rename/delete, uuidv7 and
   frontmatter round-trip, the tool layer driving a full ingest (stage → lint →
-  commit → query prompt) with a fake extension API, and a copied template that
-  lints clean and commits an ingest in a scratch directory.
+  commit → query prompt) with a fake extension API, a copied template that
+  lints clean and commits an ingest in a scratch directory, linked-library
+  config resolution (relative base, label fallback, missing path, non-vault,
+  foreign schema, duplicate label, malformed entry, invalid JSON, untrusted
+  project, no local vault), and a federated query across two vaults (both
+  provenances, a degraded library without an index, one library throwing, the
+  duplicate rule, the character ceiling, `wiki_search` staying local, and both
+  vaults byte-identical afterwards).
 - `/wiki-init` coverage: initialises in place through the registered command with
   no user message sent; the landed file set equals the shipped template with no
   runtime state; derived files present in a template working tree are skipped; a

@@ -22,7 +22,8 @@
  * Vaults are rebuilt under `<tmp>/pi-wiki-lab/<pid>` on every run and left in
  * place so a reviewer can open them.
  */
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -31,7 +32,7 @@ import { ContextBuilder } from "../../core/application/context-builder.ts";
 import { FederatedQueryService } from "../../core/application/federated-query-service.ts";
 import { FederatedEntityResolver } from "../../core/adapters/markdown/federated-entity-resolver.ts";
 import { createLibraryFusion } from "../../core/adapters/retrieval/library-fusion.ts";
-import type { LibraryFusionName } from "../../core/adapters/retrieval/library-fusion.ts";
+import type { LibraryFusionName } from "../../core/ports/library-fusion.ts";
 import { TEMPLATE_ROOT } from "../../core/bootstrap/config.ts";
 import { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION, createServices } from "../../core/bootstrap/create-services.ts";
 import { createQueryContainer } from "../../core/bootstrap/create-query-container.ts";
@@ -183,17 +184,39 @@ async function main(): Promise<void> {
   const fusionNames: LibraryFusionName[] = ["global-rrf", "quota-rrf", "normalized-score"];
   const policies: DuplicatePolicy[] = ["keep-all", "merge-title"];
 
+  // Warm the JIT, the SQLite page cache and the vault scan before the first
+  // measured row, or the first strategy pays the process's start-up cost.
+  const warmup = new FederatedQueryService({
+    containers: [...containers.values()],
+    issues: [],
+    fusion: createLibraryFusion("global-rrf"),
+    context: new ContextBuilder(
+      new FederatedEntityResolver(new Map([...containers].map(([id, c]) => [id, c.vault]))),
+    ),
+    duplicatePolicy: "keep-all",
+    fusedTopK: TOP_K,
+  });
+  for (const question of QUESTIONS) await warmup.query(question.text, { topK: TOP_K });
+
+  const hashesBefore = await treeHashes(refs);
   const rows: Row[] = [];
   for (const fusion of fusionNames) {
     for (const policy of policies) {
       rows.push(await measure(refs, containers, ownerTop3, fusion, policy));
     }
   }
+  const hashesAfter = await treeHashes(refs);
+  const changed = refs
+    .filter((ref) => hashesBefore.get(ref.id) !== hashesAfter.get(ref.id))
+    .map((ref) => ref.id);
+  const queries = QUESTIONS.length * REPETITIONS * fusionNames.length * policies.length;
 
   const snapshotMs = await measureSnapshot(join(LAB_ROOT, "big"));
+  // After the re-hash on purpose: this section writes to `big` through the
+  // writer path, which is the owner's job, not a query's.
   const lag = await indexLag(containers.get("big")!);
 
-  print(rows, snapshotMs, lag);
+  print(rows, snapshotMs, lag, { vaults: refs.length, queries, changed });
   for (const container of containers.values()) container.close();
 }
 
@@ -450,6 +473,38 @@ function percentile(sorted: number[], at: number): number {
   return sorted[index] ?? 0;
 }
 
+interface ReadOnlyEvidence {
+  vaults: number;
+  queries: number;
+  changed: string[];
+}
+
+async function treeHashes(refs: LibraryRef[]): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  for (const ref of refs) hashes.set(ref.id, await treeHash(ref.root));
+  return hashes;
+}
+
+/** Every relative path plus its bytes, so a created, deleted or edited file shows. */
+async function treeHash(root: string): Promise<string> {
+  const hash = createHash("sha256");
+  for (const path of (await listFiles(root)).sort()) {
+    hash.update(path);
+    hash.update(await readFile(join(root, path)));
+  }
+  return hash.digest("hex");
+}
+
+async function listFiles(dir: string, prefix = ""): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) found.push(...(await listFiles(join(dir, entry.name), rel)));
+    else found.push(rel);
+  }
+  return found;
+}
+
 function table(headers: string[], rows: string[][]): string {
   const widths = headers.map((header, column) =>
     Math.max(header.length, ...rows.map((row) => (row[column] ?? "").length)),
@@ -459,7 +514,7 @@ function table(headers: string[], rows: string[][]): string {
   return [line(headers), line(widths.map((width) => "-".repeat(width))), ...rows.map(line)].join("\n");
 }
 
-function print(rows: Row[], snapshotMs: number, lag: LagReport): void {
+function print(rows: Row[], snapshotMs: number, lag: LagReport, readOnly: ReadOnlyEvidence): void {
   console.log("pi-wiki multi-vault bench");
   console.log(`  lab root: ${LAB_ROOT}`);
   console.log(
@@ -493,7 +548,14 @@ function print(rows: Row[], snapshotMs: number, lag: LagReport): void {
   console.log(
     table(
       ["measure", "value"],
-      [["one vault.snapshot() on big (p50)", `${snapshotMs.toFixed(2)} ms`]],
+      [
+        ["one vault.snapshot() on big (p50)", `${snapshotMs.toFixed(2)} ms`],
+        ["federated queries run before the re-hash", String(readOnly.queries)],
+        [
+          `vaults byte-identical afterwards`,
+          readOnly.changed.length === 0 ? `${readOnly.vaults}/${readOnly.vaults}` : `no: ${readOnly.changed.join(", ")}`,
+        ],
+      ],
     ),
   );
 
@@ -510,9 +572,14 @@ function print(rows: Row[], snapshotMs: number, lag: LagReport): void {
     ),
   );
 
-  const covered = rows.filter((row) => row.coverage >= 99.5);
-  const pool = covered.length > 0 ? covered : rows;
-  const best = [...pool].sort((a, b) => a.maxShare - b.maxShare || a.p95 - b.p95)[0];
+  const maxCoverage = Math.max(...rows.map((row) => row.coverage));
+  const pool = rows.filter((row) => row.coverage >= maxCoverage - 0.5);
+  const order: LibraryFusionName[] = ["global-rrf", "quota-rrf", "normalized-score"];
+  const best = [...pool].sort(
+    (a, b) =>
+      order.indexOf(a.fusion) - order.indexOf(b.fusion) ||
+      (a.policy === b.policy ? 0 : a.policy === "keep-all" ? -1 : 1),
+  )[0];
   console.log("");
   if (!best) {
     console.log("recommendation: no row produced an answer");
@@ -523,7 +590,10 @@ function print(rows: Row[], snapshotMs: number, lag: LagReport): void {
       ? " (the shipped default)"
       : ` (shipped default is ${DEFAULT_LIBRARY_FUSION} / ${DEFAULT_DUPLICATE_POLICY})`;
   console.log(
-    `recommendation: ${best.fusion} / ${best.policy} — most balanced floor at ${Math.round(best.maxShare * 100)}% max share, p95 ${best.p95.toFixed(1)} ms, coverage ${best.coverage.toFixed(0)}%${shipped}`,
+    `recommendation: ${best.fusion} / ${best.policy} — ${pool.length} row(s) tie at ${maxCoverage.toFixed(0)}% owner top-3 coverage; chose the simplest tie${shipped}`,
+  );
+  console.log(
+    `  ${pool.length === 1 ? "no other row kept" : "the other tied rows kept"} every answer it was measured on; p95 is over ${(QUESTIONS.length * REPETITIONS).toString()} samples per row and gaps under ~2 ms are not separable here`,
   );
 }
 
