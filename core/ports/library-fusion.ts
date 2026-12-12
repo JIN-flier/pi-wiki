@@ -24,5 +24,7 @@ export interface LibraryFusion {
   merge(lists: LibraryList[], options: LibraryFusionOptions): RetrievalHit[];
 }
 
+export type LibraryFusionName = LibraryFusion["name"];
+
 /** What to do when two libraries hold what looks like the same note. */
 export type DuplicatePolicy = "keep-all" | "merge-title";

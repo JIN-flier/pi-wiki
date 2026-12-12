@@ -165,7 +165,7 @@ test("one library throwing does not take the answer with it", async (t) => {
       },
     ],
     new RrfFusion(60),
-    { library: "broken", failFast: true },
+    { failFast: true },
   );
   const service = new FederatedQueryService({
     containers: [
@@ -189,7 +189,7 @@ test("one library throwing does not take the answer with it", async (t) => {
   assert.doesNotMatch(result.context.text, /^Libraries:/m, "one answered library keeps the plain form");
 });
 
-test("the same title in two vaults costs one slot and names the other library", async (t) => {
+test("the same title in two vaults keeps both copies, each with its library", async (t) => {
   const root = await project(t);
   const alphaRoot = await linkedVault(root, "alpha");
   const localNote = newKnowledgeId();
@@ -205,16 +205,16 @@ test("the same title in two vaults costs one slot and names the other library", 
   const service = await cache.federation(trusted(root));
   const result = await service.query("motor imagery decoding", { topK: 10 });
 
+  // The shipped duplicate rule keeps both: collapsing them cost 3% of owner
+  // top-3 coverage on the bench, and one slot is cheaper than one answer.
   const same = result.hits.filter(
     (hit) => hit.metadata?.title === "Motor Imagery Decoding",
   );
-  assert.equal(same.length, 1, JSON.stringify(same));
-  const kept = same[0];
-  assert.ok(kept);
-  const alsoIn = kept.metadata?.alsoIn;
-  assert.ok(Array.isArray(alsoIn));
-  assert.deepEqual(alsoIn.length, 1);
-  assert.notEqual(alsoIn[0], kept.library);
+  assert.equal(same.length, 2, JSON.stringify(same));
+  assert.deepEqual(
+    [...new Set(same.map((hit) => hit.library))].sort(),
+    ["alpha", "local"],
+  );
 });
 
 test("the duplicate rule keeps everything when asked to", () => {

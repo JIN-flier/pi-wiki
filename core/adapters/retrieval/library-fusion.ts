@@ -13,6 +13,7 @@ import { federatedKey, hitKey, type RetrievalHit } from "../../domain/retrieval.
 import type {
   DuplicatePolicy,
   LibraryFusion,
+  LibraryFusionName,
   LibraryFusionOptions,
   LibraryList,
 } from "../../ports/library-fusion.ts";
@@ -124,9 +125,14 @@ export function dedupeAcrossLibraries(hits: RetrievalHit[], policy: DuplicatePol
       kept.push(hit);
       continue;
     }
+    // Two distinct notes in one vault may share a title; only a copy held by
+    // another library is the same subject. Never drop a same-library note.
+    if (hit.library === winner.library) {
+      kept.push(hit);
+      continue;
+    }
     winner.retrievedBy = [...new Set([...winner.retrievedBy, ...hit.retrievedBy])].sort();
     if (!winner.snippet && hit.snippet) winner.snippet = hit.snippet;
-    if (hit.library === winner.library) continue;
     const alsoIn = new Set(
       Array.isArray(winner.metadata?.alsoIn) ? (winner.metadata.alsoIn as string[]) : [],
     );
@@ -135,8 +141,6 @@ export function dedupeAcrossLibraries(hits: RetrievalHit[], policy: DuplicatePol
   }
   return kept;
 }
-
-export type LibraryFusionName = LibraryFusion["name"];
 
 export function createLibraryFusion(name: LibraryFusionName): LibraryFusion {
   switch (name) {

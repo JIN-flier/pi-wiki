@@ -1,6 +1,7 @@
 /**
- * Retrieval orchestration: run the enabled retrievers in parallel, fuse once,
- * and stamp every fused hit with the library it came from.
+ * Retrieval orchestration: run the enabled retrievers in parallel and fuse
+ * once. Every hit already carries the library its retriever belongs to, so this
+ * class never re-labelled a hit and never guesses which vault it came from.
  *
  * It stops at the hit list. Turning hits into prose is the context builder's
  * job, and fusing several libraries is the federated service's job, so this
@@ -27,8 +28,6 @@ export interface RetrievalResult {
 }
 
 export interface RetrievalServiceOptions {
-  /** Library every fused hit belongs to. Defaults to the project's own vault. */
-  library?: string;
   fusedTopK?: number;
   /** Fail the whole query when one retriever throws, instead of degrading. */
   failFast?: boolean;
@@ -74,10 +73,9 @@ export class RetrievalService {
       }
     });
 
-    const library = this.options.library ?? "local";
-    const hits = this.fusion
-      .fuse(resultSets, { topK: options.topK ?? this.options.fusedTopK ?? 10 })
-      .map((hit) => ({ ...hit, library }));
+    const hits = this.fusion.fuse(resultSets, {
+      topK: options.topK ?? this.options.fusedTopK ?? 10,
+    });
     return { hits, failures };
   }
 }

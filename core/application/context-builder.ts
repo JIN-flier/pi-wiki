@@ -27,11 +27,17 @@ export interface ContextBuildOptions {
 
 export interface ContextBuilderOptions {
   maxBodyChars?: number;
+  /** Body characters across every used entity. Unlimited by default. */
   totalChars?: number;
 }
 
 const MAX_BODY_CHARS = 6000;
-const TOTAL_CHARS = 24000;
+/**
+ * No ceiling by default: a project-only query keeps the prompt size it always
+ * had. Only a federated answer passes a budget, so linking a vault can never
+ * shrink a single-vault answer.
+ */
+const NO_TOTAL_LIMIT = Number.POSITIVE_INFINITY;
 
 export class ContextBuilder {
   private readonly resolver: EntityResolver;
@@ -41,7 +47,7 @@ export class ContextBuilder {
   constructor(resolver: EntityResolver, options: ContextBuilderOptions = {}) {
     this.resolver = resolver;
     this.maxBodyChars = options.maxBodyChars ?? MAX_BODY_CHARS;
-    this.totalChars = options.totalChars ?? TOTAL_CHARS;
+    this.totalChars = options.totalChars ?? NO_TOTAL_LIMIT;
   }
 
   async build(
@@ -52,7 +58,7 @@ export class ContextBuilder {
     const libraries = options.libraries ?? [];
     const multi = libraries.length > 1;
     const resolution = await this.resolver.resolve(hits);
-    const byKey = new Map(resolution.resolved.map((entity) => [entityKey(entity), entity]));
+    const byKey = new Map(resolution.resolved.map((entity) => [federatedKey(entity), entity]));
     const used: RetrievalHit[] = [];
     const missing: RetrievalHit[] = [];
     const truncated: RetrievalHit[] = [];
@@ -93,10 +99,6 @@ export class ContextBuilder {
     ];
     return { text: sections.join("\n\n"), used, missing, truncated };
   }
-}
-
-function entityKey(entity: Pick<ResolvedEntity, "library" | "entityType" | "id">): string {
-  return `${entity.library}:${entity.entityType}:${entity.id}`;
 }
 
 function render(entity: ResolvedEntity, maxBodyChars: number): string {

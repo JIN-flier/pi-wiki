@@ -70,7 +70,8 @@ export async function resolveLibraries(
     return { local, linked, issues };
   }
 
-  // An untrusted project's own file is not read for paths we would then open.
+  // A project config lists paths this process will open, so the file is only
+  // honoured when Pi trusts the project. The local vault never depends on it.
   if (!options.trusted) {
     issues.push({
       root: configPath,

@@ -51,7 +51,6 @@ export async function createQueryContainer(ref: LibraryRef): Promise<QueryContai
   }
 
   const retrieval = new RetrievalService(registrations, new RrfFusion(config.retrieval.fusion.rrf_k), {
-    library: ref.id,
     fusedTopK: config.retrieval.fused_top_k,
   });
 

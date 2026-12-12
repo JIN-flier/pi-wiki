@@ -25,7 +25,7 @@ import { VaultEntityResolver } from "../adapters/markdown/vault-entity-resolver.
 import { FederatedQueryService } from "../application/federated-query-service.ts";
 import { createLibraryFusion } from "../adapters/retrieval/library-fusion.ts";
 import { FederatedEntityResolver } from "../adapters/markdown/federated-entity-resolver.ts";
-import type { DuplicatePolicy } from "../ports/library-fusion.ts";
+import type { DuplicatePolicy, LibraryFusionName } from "../ports/library-fusion.ts";
 import type { LibraryRef } from "../domain/library.ts";
 import { loadConfig, type WikiConfig } from "./config.ts";
 import { resolveLibraries, resolveVaultRoot } from "./libraries.ts";
@@ -100,7 +100,7 @@ export async function createServices(options: {
   const bm25 = config.retrieval.retrievers.bm25;
   if (bm25?.enabled !== false) {
     registrations.push({
-      retriever: new QmdRetriever(store, bm25?.top_k ?? 20),
+      retriever: new QmdRetriever(store, bm25?.top_k ?? 20, "local"),
       topK: bm25?.top_k ?? 20,
       enabled: true,
     });
@@ -108,7 +108,7 @@ export async function createServices(options: {
   const wiki = config.retrieval.retrievers.wiki;
   if (wiki?.enabled !== false) {
     registrations.push({
-      retriever: new WikiRetriever(vault, { defaultTopK: wiki?.top_k ?? 20 }),
+      retriever: new WikiRetriever(vault, { defaultTopK: wiki?.top_k ?? 20, library: "local" }),
       topK: wiki?.top_k ?? 20,
       enabled: true,
     });
@@ -116,7 +116,6 @@ export async function createServices(options: {
 
   const fusion = new RrfFusion(config.retrieval.fusion.rrf_k);
   const retrieval = new RetrievalService(registrations, fusion, {
-    library: "local",
     fusedTopK: config.retrieval.fused_top_k,
   });
   const queryService = new QueryService(
@@ -143,10 +142,29 @@ export async function createServices(options: {
   };
 }
 
-/** Fusion used when a project links other vaults. Exported so a bench can override it. */
-export const DEFAULT_LIBRARY_FUSION = "quota-rrf";
-/** Duplicate rule used when a project links other vaults. */
-export const DEFAULT_DUPLICATE_POLICY: DuplicatePolicy = "merge-title";
+/**
+ * Fusion used when a project links other vaults. Exported so a bench can override it.
+ *
+ * Measured on three vaults (24/10/3 notes): `global-rrf` and `quota-rrf` land
+ * within run-to-run noise of each other because RRF already interleaves by
+ * rank, and `normalized-score` loses 3% of owner top-3 coverage. The simplest
+ * one wins.
+ */
+export const DEFAULT_LIBRARY_FUSION: LibraryFusionName = "global-rrf";
+/**
+ * Duplicate rule used when a project links other vaults.
+ *
+ * `merge-title` saved 0.4 slots and 8% of context but cost 3% of owner top-3
+ * coverage, so the shipped default keeps both copies and their provenance.
+ */
+export const DEFAULT_DUPLICATE_POLICY: DuplicatePolicy = "keep-all";
+
+/**
+ * Body-character ceiling for a federated answer. A project-only query keeps no
+ * ceiling, so linking a vault can only add an upper bound, never change the
+ * single-vault prompt.
+ */
+const FEDERATED_TOTAL_CHARS = 24_000;
 
 /**
  * One service container per project directory, created on first use so loading
@@ -198,7 +216,9 @@ export class ServiceCache {
       containers,
       issues: libraries.issues,
       fusion: createLibraryFusion(DEFAULT_LIBRARY_FUSION),
-      context: new ContextBuilder(new FederatedEntityResolver(vaults)),
+      context: new ContextBuilder(new FederatedEntityResolver(vaults), {
+        totalChars: FEDERATED_TOTAL_CHARS,
+      }),
       duplicatePolicy: DEFAULT_DUPLICATE_POLICY,
       fusedTopK: local?.fusedTopK ?? 10,
     });
