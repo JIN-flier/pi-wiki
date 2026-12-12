@@ -32,7 +32,13 @@ import { ContextBuilder } from "../../core/application/context-builder.ts";
 import { FederatedQueryService } from "../../core/application/federated-query-service.ts";
 import { FederatedEntityResolver } from "../../core/adapters/markdown/federated-entity-resolver.ts";
 import { createLibraryFusion } from "../../core/adapters/retrieval/library-fusion.ts";
-import type { LibraryFusionName } from "../../core/ports/library-fusion.ts";
+import { RrfFusion } from "../../core/adapters/retrieval/rrf-fusion.ts";
+import type {
+  LibraryFusion,
+  LibraryFusionName,
+  LibraryFusionOptions,
+  LibraryList,
+} from "../../core/ports/library-fusion.ts";
 import { TEMPLATE_ROOT } from "../../core/bootstrap/config.ts";
 import { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION, createServices } from "../../core/bootstrap/create-services.ts";
 import { createQueryContainer } from "../../core/bootstrap/create-query-container.ts";
@@ -45,6 +51,52 @@ import type { DuplicatePolicy } from "../../core/ports/library-fusion.ts";
 const TOP_K = 10;
 const REPETITIONS = 5;
 const LAB_ROOT = join(tmpdir(), "pi-wiki-lab", String(process.pid));
+
+/* ------------------------------------------------------------------ fusion */
+
+/**
+ * `quota-rrf` shipped as an option next to the other two and never became the
+ * default, because it moved no number. It is gone from the shipped code now, so
+ * it lives here in the shape it shipped, and the row that proved that still
+ * reruns.
+ */
+type BenchFusionName = LibraryFusionName | "quota-rrf";
+
+/**
+ * Reserve `quota` slots per library before fusing, then top up.
+ * With the default quota every slot is already reserved, so the top-up only
+ * runs when a caller asks for a smaller quota than the result needs.
+ */
+class QuotaRrfFusion implements LibraryFusion {
+  merge(lists: LibraryList[], options: LibraryFusionOptions): RetrievalHit[] {
+    if (lists.length === 0) return [];
+    const quota = options.quota ?? Math.max(3, Math.ceil(options.topK / lists.length));
+    const merged = new RrfFusion(60).fuse(
+      lists.map((list) => list.hits.slice(0, quota)),
+      { topK: options.topK },
+    );
+    if (merged.length >= options.topK) return merged;
+
+    const taken = new Set(merged.map(federatedKey));
+    const leftovers: RetrievalHit[] = [];
+    for (const list of lists) {
+      for (const hit of list.hits.slice(quota)) {
+        const key = federatedKey(hit);
+        if (taken.has(key)) continue;
+        taken.add(key);
+        leftovers.push(hit);
+      }
+    }
+    const fill = leftovers
+      .slice(0, options.topK - merged.length)
+      .map((hit, index) => ({ ...hit, rank: merged.length + index + 1 }));
+    return [...merged, ...fill];
+  }
+}
+
+function createBenchFusion(name: BenchFusionName): LibraryFusion {
+  return name === "quota-rrf" ? new QuotaRrfFusion() : createLibraryFusion(name);
+}
 
 type Seed = readonly [title: string, blurb: string];
 
@@ -158,7 +210,7 @@ const QUESTIONS: readonly Question[] = [
 ];
 
 interface Row {
-  fusion: LibraryFusionName;
+  fusion: BenchFusionName;
   policy: DuplicatePolicy;
   p50: number;
   p95: number;
@@ -181,7 +233,7 @@ async function main(): Promise<void> {
   for (const ref of refs) containers.set(ref.id, await createQueryContainer(ref));
 
   const ownerTop3 = await singleLibraryBaselines(containers);
-  const fusionNames: LibraryFusionName[] = ["global-rrf", "quota-rrf", "normalized-score"];
+  const fusionNames: BenchFusionName[] = ["global-rrf", "quota-rrf", "normalized-score"];
   const policies: DuplicatePolicy[] = ["keep-all", "merge-title"];
 
   // Warm the JIT, the SQLite page cache and the vault scan before the first
@@ -316,14 +368,14 @@ async function measure(
   refs: LibraryRef[],
   containers: Map<string, QueryContainer>,
   ownerTop3: Map<string, string[]>,
-  fusion: LibraryFusionName,
+  fusion: BenchFusionName,
   policy: DuplicatePolicy,
 ): Promise<Row> {
   const vaults = new Map([...containers].map(([id, container]) => [id, container.vault]));
   const service = new FederatedQueryService({
     containers: [...containers.values()],
     issues: [],
-    fusion: createLibraryFusion(fusion),
+    fusion: createBenchFusion(fusion),
     context: new ContextBuilder(new FederatedEntityResolver(vaults)),
     duplicatePolicy: policy,
     fusedTopK: TOP_K,
@@ -574,7 +626,7 @@ function print(rows: Row[], snapshotMs: number, lag: LagReport, readOnly: ReadOn
 
   const maxCoverage = Math.max(...rows.map((row) => row.coverage));
   const pool = rows.filter((row) => row.coverage >= maxCoverage - 0.5);
-  const order: LibraryFusionName[] = ["global-rrf", "quota-rrf", "normalized-score"];
+  const order: BenchFusionName[] = ["global-rrf", "quota-rrf", "normalized-score"];
   const best = [...pool].sort(
     (a, b) =>
       order.indexOf(a.fusion) - order.indexOf(b.fusion) ||

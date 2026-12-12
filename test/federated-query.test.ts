@@ -173,7 +173,7 @@ test("one library throwing does not take the answer with it", async (t) => {
       { ref: broken, indexStatus: "ready", retrieval: failing },
     ],
     issues: [],
-    fusion: createLibraryFusion("quota-rrf"),
+    fusion: createLibraryFusion("global-rrf"),
     context: new ContextBuilder(new FederatedEntityResolver(new Map([["local", good.vault]]))),
     duplicatePolicy: "merge-title",
     fusedTopK: 10,

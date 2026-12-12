@@ -1,15 +1,20 @@
 /**
  * Cross-vault fusion.
  *
- * Three strategies, because the tradeoff is real and measurable. `global-rrf`
- * lets a large library drown the others, `quota-rrf` guarantees each library a
- * voice, `normalized-score` compares BM25 magnitudes instead of ranks. A
- * question that only one small vault can answer is the case that separates them.
+ * Two shipped strategies. `global-rrf` ranks every library's hits on one scale
+ * and lets a large library drown the others; `normalized-score` compares BM25
+ * magnitudes instead of ranks. A question only one small vault can answer is
+ * the case that separates them.
  *
- * All three share one duplicate rule, so a subject held by several libraries
- * costs one slot instead of one slot each.
+ * A third, `quota-rrf`, reserved a fixed number of slots per library first. It
+ * measured row for row identical to `global-rrf` on the bench, because RRF
+ * already interleaves by rank, so it lives only in the bench now and production
+ * does not carry it.
+ *
+ * Both share one duplicate rule, so a subject held by several libraries costs
+ * one slot instead of one slot each.
  */
-import { federatedKey, hitKey, type RetrievalHit } from "../../domain/retrieval.ts";
+import { hitKey, type RetrievalHit } from "../../domain/retrieval.ts";
 import type {
   DuplicatePolicy,
   LibraryFusion,
@@ -26,8 +31,6 @@ const MERGE_TITLE_MIN = 8;
 
 /** One ranking over every library's list. Cheapest, and the most skewed. */
 export class GlobalRrfFusion implements LibraryFusion {
-  readonly name = "global-rrf" as const;
-
   merge(lists: LibraryList[], options: LibraryFusionOptions): RetrievalHit[] {
     return new RrfFusion(RRF_K).fuse(
       lists.map((list) => list.hits),
@@ -36,44 +39,8 @@ export class GlobalRrfFusion implements LibraryFusion {
   }
 }
 
-/**
- * Reserve `quota` slots per library before fusing, then top up.
- * With the default quota every slot is already reserved, so the top-up only
- * runs when a caller asks for a smaller quota than the result needs.
- */
-export class QuotaRrfFusion implements LibraryFusion {
-  readonly name = "quota-rrf" as const;
-
-  merge(lists: LibraryList[], options: LibraryFusionOptions): RetrievalHit[] {
-    if (lists.length === 0) return [];
-    const quota = options.quota ?? Math.max(3, Math.ceil(options.topK / lists.length));
-    const merged = new RrfFusion(RRF_K).fuse(
-      lists.map((list) => list.hits.slice(0, quota)),
-      { topK: options.topK },
-    );
-    if (merged.length >= options.topK) return merged;
-
-    const taken = new Set(merged.map(federatedKey));
-    const leftovers: RetrievalHit[] = [];
-    for (const list of lists) {
-      for (const hit of list.hits.slice(quota)) {
-        const key = federatedKey(hit);
-        if (taken.has(key)) continue;
-        taken.add(key);
-        leftovers.push(hit);
-      }
-    }
-    const fill = leftovers
-      .slice(0, options.topK - merged.length)
-      .map((hit, index) => ({ ...hit, rank: merged.length + index + 1 }));
-    return [...merged, ...fill];
-  }
-}
-
 /** Min-max each library's own scores, then rank by the shared scale. */
 export class NormalizedScoreFusion implements LibraryFusion {
-  readonly name = "normalized-score" as const;
-
   merge(lists: LibraryList[], options: LibraryFusionOptions): RetrievalHit[] {
     const scored: RetrievalHit[] = [];
     for (const list of lists) {
@@ -146,8 +113,6 @@ export function createLibraryFusion(name: LibraryFusionName): LibraryFusion {
   switch (name) {
     case "global-rrf":
       return new GlobalRrfFusion();
-    case "quota-rrf":
-      return new QuotaRrfFusion();
     case "normalized-score":
       return new NormalizedScoreFusion();
   }

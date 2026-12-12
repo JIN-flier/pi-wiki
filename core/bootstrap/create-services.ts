@@ -148,7 +148,8 @@ export async function createServices(options: {
  * Measured on three vaults (24/10/3 notes): `global-rrf` and `quota-rrf` land
  * within run-to-run noise of each other because RRF already interleaves by
  * rank, and `normalized-score` loses 3% of owner top-3 coverage. The simplest
- * one wins.
+ * one wins, and `quota-rrf` is not worth a second implementation in the shipped
+ * code, so it now lives only in `scripts/lab/multi-vault-bench.ts`.
  */
 export const DEFAULT_LIBRARY_FUSION: LibraryFusionName = "global-rrf";
 /**
