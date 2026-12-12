@@ -145,11 +145,12 @@ export async function createServices(options: {
 /**
  * Fusion used when a project links other vaults. Exported so a bench can override it.
  *
- * Measured on three vaults (24/10/3 notes): `global-rrf` and `quota-rrf` land
- * within run-to-run noise of each other because RRF already interleaves by
- * rank, and `normalized-score` loses 3% of owner top-3 coverage. The simplest
- * one wins, and `quota-rrf` is not worth a second implementation in the shipped
- * code, so it now lives only in `scripts/lab/multi-vault-bench.ts`.
+ * Measured on three vaults (24/10/3 notes): `global-rrf` beats
+ * `normalized-score` by 3% of owner top-3 coverage. A third strategy that
+ * reserved slots per library first landed within run-to-run noise of
+ * `global-rrf` because RRF already interleaves by rank, so it was dropped
+ * instead of shipped; the bench (`scripts/lab/multi-vault-bench.ts`) still
+ * measures the two survivors.
  */
 export const DEFAULT_LIBRARY_FUSION: LibraryFusionName = "global-rrf";
 /**

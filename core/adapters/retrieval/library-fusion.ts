@@ -6,10 +6,9 @@
  * magnitudes instead of ranks. A question only one small vault can answer is
  * the case that separates them.
  *
- * A third, `quota-rrf`, reserved a fixed number of slots per library first. It
+ * A third candidate reserved a fixed number of slots per library first. It
  * measured row for row identical to `global-rrf` on the bench, because RRF
- * already interleaves by rank, so it lives only in the bench now and production
- * does not carry it.
+ * already interleaves by rank, and no longer exists.
  *
  * Both share one duplicate rule, so a subject held by several libraries costs
  * one slot instead of one slot each.

@@ -19,8 +19,6 @@ export interface LibraryList {
 
 export interface LibraryFusionOptions {
   topK: number;
-  /** Per-library slice for the quota strategies. Defaults from topK and list count. */
-  quota?: number;
 }
 
 export interface LibraryFusion {
