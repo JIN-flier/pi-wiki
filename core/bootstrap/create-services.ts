@@ -19,7 +19,9 @@ import { IngestService } from "../application/ingest-service.ts";
 import { LintService } from "../application/lint-service.ts";
 import { ContextBuilder } from "../application/context-builder.ts";
 import { QueryService } from "../application/query-service.ts";
-import type { RetrieverRegistration } from "../application/query-service.ts";
+import { RetrievalService } from "../application/retrieval-service.ts";
+import type { RetrieverRegistration } from "../application/retrieval-service.ts";
+import { VaultEntityResolver } from "../adapters/markdown/vault-entity-resolver.ts";
 import { loadConfig, type WikiConfig } from "./config.ts";
 import { resolveVaultRoot } from "./libraries.ts";
 import type { IngestState, IngestWorkspace } from "../ports/ingest-workspace.ts";
@@ -107,9 +109,14 @@ export async function createServices(options: {
   }
 
   const fusion = new RrfFusion(config.retrieval.fusion.rrf_k);
-  const queryService = new QueryService(registrations, fusion, new ContextBuilder(vault), {
+  const retrieval = new RetrievalService(registrations, fusion, {
+    library: "local",
     fusedTopK: config.retrieval.fused_top_k,
   });
+  const queryService = new QueryService(
+    retrieval,
+    new ContextBuilder(new VaultEntityResolver("local", vault)),
+  );
 
   return {
     root,

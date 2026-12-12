@@ -1,6 +1,10 @@
 /**
  * Retrieval contracts shared by every retriever and the fusion step.
  * A hit is an identity plus the evidence of who found it and where it ranked.
+ *
+ * A hit also names the library it came from. One question can be answered from
+ * several vaults, and `kn-abc` in one of them says nothing about `kn-abc` in
+ * another, so identity is only unique once the library is part of the key.
  */
 
 export type RetrievalEntityType = "knowledge" | "source";
@@ -10,6 +14,8 @@ export interface RetrievalOptions {
 }
 
 export interface RetrievalHit {
+  /** The library that produced this hit. */
+  library: string;
   id: string;
   entityType: RetrievalEntityType;
   /** Rank inside the retriever (or inside the fused list) that produced it. */
@@ -24,4 +30,9 @@ export interface RetrievalHit {
 /** Deduplication key: a source and a knowledge note may share no namespace. */
 export function hitKey(hit: Pick<RetrievalHit, "entityType" | "id">): string {
   return `${hit.entityType}:${hit.id}`;
+}
+
+/** Deduplication key across vaults: the same note id in two libraries is two notes. */
+export function federatedKey(hit: Pick<RetrievalHit, "library" | "entityType" | "id">): string {
+  return `${hit.library}:${hit.entityType}:${hit.id}`;
 }

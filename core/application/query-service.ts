@@ -1,22 +1,13 @@
 /**
- * Query orchestration: run the enabled retrievers in parallel, fuse once, build
- * context. Adding a retriever or a fusion algorithm touches no code here.
+ * Query: retrieve, then build the context. Two steps, two owners.
+ *
+ * Everything about running retrievers and fusing them lives in
+ * `RetrievalService`, so a second vault or a second fusion strategy never
+ * touches this file.
  */
 import type { RetrievalHit } from "../domain/retrieval.ts";
-import type { FusionStrategy } from "../ports/fusion-strategy.ts";
-import type { Retriever } from "../ports/retriever.ts";
 import type { BuiltContext, ContextBuilder } from "./context-builder.ts";
-
-export interface RetrieverRegistration {
-  retriever: Retriever;
-  topK: number;
-  enabled: boolean;
-}
-
-export interface RetrieverFailure {
-  retriever: string;
-  message: string;
-}
+import type { RetrievalService, RetrieverFailure } from "./retrieval-service.ts";
 
 export interface QueryResult {
   question: string;
@@ -25,63 +16,18 @@ export interface QueryResult {
   failures: RetrieverFailure[];
 }
 
-export interface QueryServiceOptions {
-  fusedTopK?: number;
-  /** Fail the whole query when one retriever throws, instead of degrading. */
-  failFast?: boolean;
-}
-
 export class QueryService {
-  private readonly retrievers: RetrieverRegistration[];
-  private readonly fusion: FusionStrategy;
+  private readonly retrieval: RetrievalService;
   private readonly contextBuilder: ContextBuilder;
-  private readonly options: QueryServiceOptions;
 
-  constructor(
-    retrievers: RetrieverRegistration[],
-    fusion: FusionStrategy,
-    contextBuilder: ContextBuilder,
-    options: QueryServiceOptions = {},
-  ) {
-    this.retrievers = retrievers;
-    this.fusion = fusion;
+  constructor(retrieval: RetrievalService, contextBuilder: ContextBuilder) {
+    this.retrieval = retrieval;
     this.contextBuilder = contextBuilder;
-    this.options = options;
   }
 
   async query(question: string, options: { topK?: number } = {}): Promise<QueryResult> {
-    const enabled = this.retrievers.filter((registration) => registration.enabled);
-    if (enabled.length === 0) throw new Error("no retriever is enabled");
-
-    const failures: RetrieverFailure[] = [];
-    const settled = await Promise.allSettled(
-      enabled.map(async (registration) => ({
-        name: registration.retriever.name,
-        hits: await registration.retriever.search(question, { topK: registration.topK }),
-      })),
-    );
-
-    const resultSets: RetrievalHit[][] = [];
-    settled.forEach((outcome, index) => {
-      const name = enabled[index]?.retriever.name ?? "unknown";
-      if (outcome.status === "fulfilled") {
-        resultSets.push(outcome.value.hits);
-        return;
-      }
-      failures.push({ retriever: name, message: messageOf(outcome.reason) });
-      if (this.options.failFast) {
-        throw new Error(`retriever ${name} failed: ${messageOf(outcome.reason)}`);
-      }
-    });
-
-    const fused = this.fusion.fuse(resultSets, {
-      topK: options.topK ?? this.options.fusedTopK ?? 10,
-    });
-    const context = await this.contextBuilder.build(question, fused);
-    return { question, hits: fused, context, failures };
+    const { hits, failures } = await this.retrieval.retrieve(question, options);
+    const context = await this.contextBuilder.build(question, hits);
+    return { question, hits, context, failures };
   }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

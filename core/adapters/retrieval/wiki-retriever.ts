@@ -13,6 +13,8 @@ import type { VaultRepository } from "../../ports/vault-repository.ts";
 
 export interface WikiRetrieverOptions {
   defaultTopK?: number;
+  /** Library this vault belongs to; stamped on every hit. */
+  library?: string;
   /** How many relation hops to follow from a seed note. */
   maxDepth?: number;
   /** Hard cap on entities returned, whatever the topK. */
@@ -35,6 +37,7 @@ export class WikiRetriever implements Retriever {
     const tokens = tokenize(query);
     if (tokens.length === 0) return [];
 
+    const library = this.options.library ?? "local";
     const topK = options.topK ?? this.options.defaultTopK ?? 20;
     const maxDepth = this.options.maxDepth ?? 2;
     const maxNodes = Math.max(topK, Math.min(this.options.maxNodes ?? 60, topK * 3));
@@ -61,6 +64,7 @@ export class WikiRetriever implements Retriever {
 
     for (const seed of seeds) {
       push({
+        library,
         id: seed.note.id,
         entityType: "knowledge",
         rank: 0,
@@ -78,15 +82,15 @@ export class WikiRetriever implements Retriever {
       for (const note of frontier) {
         for (const relatedId of note.frontmatter.related ?? []) {
           const related = knowledgeById.get(relatedId);
-          if (related && push(hopHit(related, depth, "related"))) next.push(related);
+          if (related && push(hopHit(related, depth, "related", library))) next.push(related);
         }
         for (const sourceId of note.frontmatter.source_refs ?? []) {
           const source = sourceById.get(sourceId);
-          if (source) push(sourceHit(source, depth, "source_refs"));
+          if (source) push(sourceHit(source, depth, "source_refs", library));
         }
         for (const referrerId of incoming.get(note.id) ?? []) {
           const referrer = knowledgeById.get(referrerId);
-          if (referrer && push(hopHit(referrer, depth, "backlink"))) next.push(referrer);
+          if (referrer && push(hopHit(referrer, depth, "backlink", library))) next.push(referrer);
         }
       }
       if (ranked.length >= maxNodes) break;
@@ -134,8 +138,14 @@ function incomingLinks(notes: KnowledgeEntity[]): Map<string, string[]> {
   return incoming;
 }
 
-function hopHit(note: KnowledgeEntity, hop: number, reason: string): RetrievalHit {
+function hopHit(
+  note: KnowledgeEntity,
+  hop: number,
+  reason: string,
+  library: string,
+): RetrievalHit {
   return {
+    library,
     id: note.id,
     entityType: "knowledge",
     rank: 0,
@@ -145,8 +155,14 @@ function hopHit(note: KnowledgeEntity, hop: number, reason: string): RetrievalHi
   };
 }
 
-function sourceHit(source: SourceEntity, hop: number, reason: string): RetrievalHit {
+function sourceHit(
+  source: SourceEntity,
+  hop: number,
+  reason: string,
+  library: string,
+): RetrievalHit {
   return {
+    library,
     id: source.id,
     entityType: "source",
     rank: 0,
