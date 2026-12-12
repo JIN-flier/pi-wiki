@@ -108,7 +108,7 @@ test("disabling a retriever still answers from the other one", async (t) => {
   const { QueryService } = await import("../core/application/query-service.ts");
   const { RetrievalService } = await import("../core/application/retrieval-service.ts");
   const { VaultEntityResolver } = await import("../core/adapters/markdown/vault-entity-resolver.ts");
-  const store = new QmdStore(join(vault.root, ".wiki/index.db"));
+  const store = QmdStore.create(join(vault.root, ".wiki/index.db"));
   const query = new QueryService(
     new RetrievalService(
       [

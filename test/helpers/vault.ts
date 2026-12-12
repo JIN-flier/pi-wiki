@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServices, type WikiServices } from "../../core/bootstrap/create-services.ts";
 import { newKnowledgeId, sourceDocPath, knowledgePath } from "../../core/domain/identity.ts";
 import type { KnowledgeType } from "../../core/domain/knowledge.ts";
@@ -14,6 +15,10 @@ export interface TestVault {
 
 export async function makeVault(): Promise<TestVault> {
   const root = await mkdtemp(join(tmpdir(), "pi-wiki-test-"));
+  // `.wiki/config.yaml` is what makes the directory a vault a reader will open;
+  // schema version 1 is the default, so the rest of the config stays implied.
+  await mkdir(join(root, ".wiki"), { recursive: true });
+  await writeFile(join(root, ".wiki", "config.yaml"), "schema:\n  version: 1\n", "utf8");
   const services = await createServices({ root, cwd: root });
   return {
     root,
@@ -29,6 +34,56 @@ export async function makeVault(): Promise<TestVault> {
       await rm(root, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Write Markdown into a vault and rebuild its search index.
+ *
+ * This is the seed phase every query test needs: notes on disk, an index that
+ * matches them. `index: false` leaves a vault that is readable but has never
+ * been indexed, which is the state a freshly linked vault is often in.
+ */
+export async function seedVault(
+  root: string,
+  documents: Array<{ path: string; content: string }>,
+  options: { index?: boolean } = {},
+): Promise<void> {
+  for (const document of documents) {
+    const target = join(root, document.path);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, document.content, "utf8");
+  }
+  if (options.index === false) return;
+  const services = await createServices({ root, cwd: root });
+  try {
+    await services.indexService.rebuild();
+  } finally {
+    services.close();
+  }
+}
+
+/**
+ * Every file under `root`, sorted by relative path, with the sha256 of its
+ * bytes. Comparing two snapshots proves a read path wrote nothing.
+ */
+export async function hashTree(root: string): Promise<Array<{ path: string; sha256: string }>> {
+  const files = await listFiles(root);
+  const entries: Array<{ path: string; sha256: string }> = [];
+  for (const file of files.sort()) {
+    const digest = createHash("sha256").update(await readFile(join(root, file))).digest("hex");
+    entries.push({ path: file, sha256: digest });
+  }
+  return entries;
+}
+
+async function listFiles(dir: string, prefix = ""): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) found.push(...(await listFiles(join(dir, entry.name), rel)));
+    else found.push(rel);
+  }
+  return found;
 }
 
 export function sourceMarkdown(input: {

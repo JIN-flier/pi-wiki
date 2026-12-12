@@ -5,11 +5,17 @@
  * incremental upserts, full rebuild from Markdown at any time. No external CLI,
  * no server, no network.
  */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { sha256Text } from "../validation/hash.ts";
 import type { IndexDocument, IndexStatus, Indexer } from "../../ports/indexer.ts";
+
+/** The three answers to "can I read this vault's index?". */
+export type IndexOpen =
+  | { status: "ready"; store: QmdStore }
+  | { status: "missing"; message: string }
+  | { status: "unusable"; message: string };
 
 export interface SearchRow {
   id: string;
@@ -41,10 +47,15 @@ export function toFtsQuery(query: string): string {
 export class QmdStore {
   private readonly db: DatabaseSync;
 
-  constructor(dbPath: string) {
+  private constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  /** Open for writing, creating the database and its schema when absent. */
+  static create(dbPath: string): QmdStore {
     mkdirSync(dirname(dbPath), { recursive: true });
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec(`
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
       CREATE TABLE IF NOT EXISTS docs (
         id TEXT PRIMARY KEY,
         entity_type TEXT NOT NULL,
@@ -62,6 +73,46 @@ export class QmdStore {
         tokenize='porter unicode61'
       );
     `);
+    return new QmdStore(db);
+  }
+
+  /**
+   * Open an index this process does not own, read-only.
+   *
+   * No directory, no DDL, no journal: a linked vault's `.wiki/` must be
+   * byte-identical after a query. A missing file is reported, never created.
+   */
+  static openExisting(dbPath: string): IndexOpen {
+    let isFile = false;
+    try {
+      isFile = statSync(dbPath).isFile();
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) return { status: "missing", message: `${dbPath} is not a file` };
+
+    let db: DatabaseSync;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+    } catch (error) {
+      return { status: "unusable", message: messageOf(error) };
+    }
+    try {
+      const names = new Set(
+        (db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all() as {
+          name: string;
+        }[]).map((row) => row.name),
+      );
+      for (const table of ["docs", "docs_fts"]) {
+        if (!names.has(table)) {
+          throw new Error(`index has no ${table} table`);
+        }
+      }
+    } catch (error) {
+      closeQuietly(db);
+      return { status: "unusable", message: messageOf(error) };
+    }
+    return { status: "ready", store: new QmdStore(db) };
   }
 
   rebuild(documents: IndexDocument[]): IndexStatus {
@@ -199,6 +250,18 @@ function hashOf(document: IndexDocument): string {
       document.updatedAt,
     ]),
   );
+}
+
+function closeQuietly(db: DatabaseSync): void {
+  try {
+    db.close();
+  } catch {
+    // A handle we cannot close is already unusable; the message matters more.
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export class QmdIndexer implements Indexer {

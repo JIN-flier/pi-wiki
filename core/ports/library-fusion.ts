@@ -1,0 +1,28 @@
+/**
+ * Port: merge one ranked list per library into one ranked list.
+ *
+ * Retriever-level fusion (`FusionStrategy`) works inside a vault, where every
+ * id is unique. This port works across vaults, where the same subject can
+ * answer from three of them and the question is how much each one gets to say.
+ */
+import type { LibraryRef } from "../domain/library.ts";
+import type { RetrievalHit } from "../domain/retrieval.ts";
+
+export interface LibraryList {
+  library: LibraryRef;
+  hits: RetrievalHit[];
+}
+
+export interface LibraryFusionOptions {
+  topK: number;
+  /** Per-library slice for the quota strategies. Defaults from topK and list count. */
+  quota?: number;
+}
+
+export interface LibraryFusion {
+  readonly name: "global-rrf" | "quota-rrf" | "normalized-score";
+  merge(lists: LibraryList[], options: LibraryFusionOptions): RetrievalHit[];
+}
+
+/** What to do when two libraries hold what looks like the same note. */
+export type DuplicatePolicy = "keep-all" | "merge-title";
