@@ -1,0 +1,49 @@
+{
+  "collapse-filter": false,
+  "search": "path:/^wiki\\//",
+  "showTags": true,
+  "showAttachments": false,
+  "hideUnresolved": true,
+  "showOrphans": false,
+  "collapse-color-groups": false,
+  "colorGroups": [
+    {
+      "query": "path:/^wiki\\/concepts\\//",
+      "color": {
+        "a": 1,
+        "rgb": 31743
+      }
+    },
+    {
+      "query": "path:/^wiki\\/methods\\//",
+      "color": {
+        "a": 1,
+        "rgb": 5873999
+      }
+    },
+    {
+      "query": "path:/^wiki\\/questions\\//",
+      "color": {
+        "a": 1,
+        "rgb": 15896107
+      }
+    },
+    {
+      "query": "path:/^wiki\\/topics\\//",
+      "color": {
+        "a": 1,
+        "rgb": 11759576
+      }
+    }
+  ],
+  "collapse-display": true,
+  "showArrow": false,
+  "textFadeMultiplier": 0.1,
+  "nodeSizeMultiplier": 1.27642428416806,
+  "lineSizeMultiplier": 1.16697825445243,
+  "collapse-forces": true,
+  "centerStrength": 0.391419856341631,
+  "repelStrength": 7.85398012397914,
+  "linkStrength": 1,
+  "linkDistance": 30
+}

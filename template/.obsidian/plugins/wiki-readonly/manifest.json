@@ -1,0 +1,9 @@
+{
+  "id": "wiki-readonly",
+  "name": "Wiki 只读保护",
+  "version": "1.0.0",
+  "minAppVersion": "1.7.2",
+  "description": "按本库的相对路径锁定笔记阅读视图，阻止误写、移动和删除。",
+  "author": "wiki-kg",
+  "isDesktopOnly": false
+}

@@ -1,0 +1,10 @@
+{
+  "readonlyDirectories": [
+    "maps",
+    "sources",
+    "wiki"
+  ],
+  "readonlyFiles": [
+    "index.md"
+  ]
+}

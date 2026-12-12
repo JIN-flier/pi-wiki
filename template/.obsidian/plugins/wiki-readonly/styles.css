@@ -1,0 +1,13 @@
+.wiki-readonly-protected .view-header-title-container::before {
+  content: "只读";
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  margin-inline-end: 0.6em;
+  flex-shrink: 0;
+}
+.wiki-readonly-protected :is(.inline-title, .metadata-container [contenteditable]) {
+  -webkit-user-modify: read-only;
+}
+.wiki-readonly-protected :is(.task-list-item-checkbox, .metadata-add-button, .metadata-property-icon, .metadata-container input, .metadata-container select, .metadata-container .multi-select-pill-remove-button) {
+  pointer-events: none;
+}

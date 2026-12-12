@@ -1,0 +1,9 @@
+{
+  "id": "wiki-atlas",
+  "name": "Wiki 星图",
+  "version": "1.1.0",
+  "minAppVersion": "1.7.2",
+  "description": "按创建时间播放知识图谱，拖动节点观察联动，实时调整显示和作用力。",
+  "author": "flier",
+  "isDesktopOnly": false
+}

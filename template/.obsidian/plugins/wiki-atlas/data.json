@@ -1,0 +1,13 @@
+{
+  "labels": {},
+  "settings": {
+    "autoplay": true,
+    "transparency": 0,
+    "size": 1,
+    "thickness": 1.35,
+    "center": 32,
+    "repel": 45,
+    "spring": 50,
+    "distance": 115
+  }
+}

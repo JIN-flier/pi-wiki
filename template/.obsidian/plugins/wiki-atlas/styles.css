@@ -1,0 +1,304 @@
+/* This view stays light independently of the Obsidian theme. */
+.view-content.wiki-atlas {
+  --wa-bg: #f4f7fc;
+  --wa-panel: #fff;
+  --wa-ink: #1a3052;
+  --wa-muted: #526884;
+  --wa-accent: #09669f;
+  --wa-border: #385e8829;
+  --wa-hover: #478ddb15;
+  --wa-grid: #547da326;
+  --wa-aura: #79aff518;
+  color-scheme: light;
+  --slider-track-background: #d5e2f3;
+  --slider-thumb-border-color: #1976af;
+  --slider-thumb-background: #1976af;
+  --slider-track-height: 4px;
+  color: var(--wa-ink);
+  background: var(--wa-bg);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  container-type: inline-size;
+  font: 13px/1.5 var(--font-interface);
+}
+.wiki-atlas [hidden] { display: none !important; }
+.wiki-atlas :is(.wa-header,.wa-footer,.wa-legend,.wa-tools,.wa-meta,.wa-search) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wiki-atlas :is(.wa-header,.wa-footer) {
+  padding: 12px 20px;
+  flex: none;
+  z-index: 1;
+}
+.wiki-atlas .wa-header { z-index: 3; border-bottom: 1px solid var(--wa-border); }
+.wiki-atlas .wa-brand { color: var(--wa-accent); display: flex; margin-right: 4px; }
+.wiki-atlas .wa-brand svg { width: 23px; height: 23px; }
+.wiki-atlas .wa-title { font-weight: 650; letter-spacing: .045em; font-size: 17px; white-space: nowrap; }
+.wiki-atlas .wa-stats {
+  font-size: 12px;
+  color: var(--wa-muted);
+  margin-left: 9px;
+  padding-left: 14px;
+  border-left: 1px solid var(--wa-border);
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+.wiki-atlas button.wa-button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--wa-muted);
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  letter-spacing: normal;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  height: 32px;
+  padding: 0 8px;
+  gap: 7px;
+  white-space: nowrap;
+  margin: 0;
+}
+.wiki-atlas :is(.wa-button,.wa-lens) svg { width: 16px; height: 16px; stroke-width: 1.75; }
+.wiki-atlas button.wa-button:is(:hover,:focus-visible,[aria-pressed="true"]) {
+  background: var(--wa-hover);
+  color: var(--wa-ink);
+}
+.wiki-atlas button.wa-button:focus-visible { outline: 1px solid var(--wa-accent); }
+.wiki-atlas .wa-search { position: relative; margin-left: auto; min-width: 0; width: min(270px,35%); }
+.wiki-atlas .wa-lens { display: flex; position: absolute; left: 11px; color: var(--wa-muted); pointer-events: none; }
+.wiki-atlas .wa-search input.wa-input {
+  appearance: none;
+  box-shadow: none;
+  border: 1px solid var(--wa-border);
+  color: var(--wa-ink);
+  background: var(--wa-panel);
+  border-radius: 9px;
+  padding: 0 10px 0 35px;
+  height: 34px;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+}
+.wiki-atlas .wa-search input.wa-input:focus { border-color: var(--wa-accent); }
+.wiki-atlas .wa-input::placeholder { color: var(--wa-muted); }
+.wiki-atlas .wa-results {
+  position: absolute;
+  top: calc(100% + 6px);
+  width: max(100%,215px);
+  right: 0;
+  background: var(--wa-panel);
+  box-shadow: 0 12px 28px #0209192e;
+  padding: 6px;
+  border: 1px solid var(--wa-border);
+  border-radius: 12px;
+  max-height: min(310px,50vh);
+  overflow: auto;
+}
+.wiki-atlas .wa-muted { padding: 7px; color: var(--wa-muted); }
+.wiki-atlas .wa-body { display: flex; flex: 1; min-height: 0; position: relative; }
+.wiki-atlas .wa-stage {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at center,var(--wa-grid) .8px,transparent 1px) center / 24px 24px,
+    radial-gradient(ellipse at 45% 46%,var(--wa-aura),transparent 72%);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.wiki-atlas .wa-stage:active { cursor: grabbing; }
+.wiki-atlas .wa-stage > svg { width: 100%; height: 100%; display: block; }
+.wiki-atlas [data-node] { cursor: pointer; }
+.wiki-atlas .wa-stage :is(path,[data-node]) { transition: opacity 140ms ease; }
+.wiki-atlas .wa-focus { filter: drop-shadow(0 0 .45px var(--wa-accent)); }
+.wiki-atlas .wa-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--wa-muted);
+  pointer-events: none;
+}
+.wiki-atlas .wa-panel {
+  width: clamp(260px,27%,340px);
+  padding: 15px 19px;
+  overflow: auto;
+  background: var(--wa-panel);
+  border-left: 1px solid var(--wa-border);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.wiki-atlas .wa-meta { color: var(--wa-muted); font-size: 12px; }
+.wiki-atlas .wa-meta button { margin-left: auto; }
+.wiki-atlas .wa-name { font-size: 19px; font-weight: 650; line-height: 1.35; margin: 8px 0; }
+.wiki-atlas .wa-full { font-size: 13px; color: var(--wa-muted); }
+.wiki-atlas button.wa-open {
+  color: var(--wa-accent);
+  background: var(--wa-hover);
+  border-color: var(--wa-border);
+  margin: 15px 0 10px;
+  width: 100%;
+}
+.wiki-atlas .wa-summary { font-size: 13px; line-height: 1.65; margin: 5px 0 12px; }
+.wiki-atlas .wa-tags { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--wa-accent); }
+.wiki-atlas .wa-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--wa-border);
+  margin: 16px 0 6px;
+  font-size: 12px;
+  color: var(--wa-muted);
+}
+.wiki-atlas :is(.wa-panel,.wa-results) > button:not(.wa-open) {
+  width: 100%;
+  justify-content: flex-start;
+  color: var(--wa-ink);
+  text-align: left;
+  font-size: 13px;
+}
+.wiki-atlas .wa-row-name { overflow: hidden; text-overflow: ellipsis; }
+.wiki-atlas .wa-footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--wa-border);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.wiki-atlas .wa-legend { flex-wrap: wrap; }
+.wiki-atlas .wa-dot {
+  height: 8px;
+  width: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.wiki-atlas .wa-count { color: var(--wa-muted); font-size: 12px; }
+.wiki-atlas .wa-legend button[aria-pressed="false"] { border-color: var(--wa-border); }
+.wiki-atlas .wa-legend button[aria-pressed="false"] .wa-dot { background: none !important; border: 1.5px solid var(--wa-muted); }
+.wiki-atlas .wa-tools { margin-left: auto; gap: 1px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.wiki-atlas .wa-tools button:last-child { border-left-color: var(--wa-border); border-radius: 0 7px 7px 0; }
+@container (max-width: 795px) {
+  .wiki-atlas :is(.wa-header,.wa-footer) { padding: 9px 10px; gap: 4px; }
+  .wiki-atlas .wa-stats, .wiki-atlas .wa-count { display: none; }
+  .wiki-atlas .wa-legend { gap: 2px; }
+  .wiki-atlas .wa-legend button.wa-button { padding: 0 6px; font-size: 12px; gap: 4px; }
+  .wiki-atlas .wa-search { flex: 1; margin-left: 10px; }
+  .wiki-atlas .wa-body { flex-direction: column; }
+  .wiki-atlas .wa-stage { min-height: 0; }
+  .wiki-atlas .wa-panel {
+    width: 100%;
+    border: 0;
+    border-top: 1px solid var(--wa-border);
+    max-height: 44%;
+  }
+}
+@container (max-width: 540px) {
+  .wiki-atlas .wa-title { display: none; }
+  .wiki-atlas .wa-header button.wa-button { padding: 0 5px; }
+  .wiki-atlas .wa-search { margin-left: 0; }
+  .wiki-atlas .wa-results { left: 0; width: min(240px,80cqw); }
+  .wiki-atlas .wa-tools, .wiki-atlas .wa-legend { margin: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wiki-atlas .wa-stage :is(path,[data-node]) { transition: none; }
+}
+
+
+.wiki-atlas .wa-settings {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  right: 14px;
+  width: min(292px,calc(100% - 28px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  padding: 12px 18px 16px;
+  background: var(--wa-panel);
+  border: 1px solid var(--wa-border);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px #1a41651c, 0 2px 5px #1a416509;
+}
+.wiki-atlas .wa-settings strong { font-size: 15px; color: var(--wa-ink); }
+.wiki-atlas .wa-settings .wa-group {
+  margin: 8px 0 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--wa-border);
+  color: var(--wa-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.wiki-atlas .wa-slider {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  row-gap: 2px;
+  margin-bottom: 8px;
+  color: var(--wa-ink);
+}
+.wiki-atlas .wa-value { color: var(--wa-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.wiki-atlas .wa-slider input[type="range"] {
+  --wa-thumb-size: 14px;
+  grid-column: 1/-1;
+  cursor: pointer;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  accent-color: #1976af;
+}
+.wiki-atlas .wa-slider input[type="range"]::-webkit-slider-runnable-track {
+  height: var(--slider-track-height);
+  background: #d5e2f3;
+  border-radius: 4px;
+}
+.wiki-atlas .wa-slider input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  background: #1976af;
+  box-sizing: border-box;
+  width: var(--wa-thumb-size);
+  height: var(--wa-thumb-size);
+  /* Obsidian applies its own vertical offset, including while dragging. */
+  top: 0;
+  margin-top: calc((var(--slider-track-height) - var(--wa-thumb-size)) / 2);
+  border-radius: 50%;
+  border: 2px solid white;
+  box-shadow: 0 0 0 1px #1976af;
+}
+.wiki-atlas .wa-settings input:focus-visible { outline: 1px solid var(--wa-accent); }
+.wiki-atlas .wa-auto {
+  border-top: 1px solid var(--wa-border);
+  padding: 13px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--wa-ink);
+}
+.wiki-atlas .wa-auto input[type="checkbox"] {
+  --checkbox-color: #1976af;
+  --checkbox-color-hover: #126594;
+  --checkbox-border-color: #8195ad;
+  --checkbox-marker-color: #fff;
+  margin: 0;
+}
+.wiki-atlas .wa-settings > button.wa-button {
+  width: 100%;
+  color: var(--wa-accent);
+  background: var(--wa-hover);
+  border-color: var(--wa-border);
+}
+.wiki-atlas button.wa-button:disabled { opacity: .42; cursor: default; }
+.wiki-atlas .wa-stage:active [data-node] { cursor: grabbing; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .wiki-atlas .wa-stage g[data-node] > circle { animation: wa-arrive 180ms ease-out; }
+}
+@keyframes wa-arrive { from { opacity: 0; } }

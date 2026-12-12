@@ -1,0 +1,8 @@
+{
+  "newFileLocation": "folder",
+  "newFileFolderPath": "inbox",
+  "attachmentFolderPath": "inbox",
+  "livePreview": true,
+  "useMarkdownLinks": false,
+  "newLinkFormat": "shortest"
+}
