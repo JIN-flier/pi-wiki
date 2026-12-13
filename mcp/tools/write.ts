@@ -29,7 +29,7 @@ export function writeTools(project: string, getServices: () => Promise<WikiServi
       input: Type.Object({}),
       async run() {
         const outcome = await initialiseVault(project, { templateRoot: TEMPLATE_ROOT });
-        return { text: describeInit(outcome).lines.join("\n") };
+        return { text: describeInit(outcome).lines.join("\n"), isError: outcome.kind === "refused" };
       },
     }),
 
