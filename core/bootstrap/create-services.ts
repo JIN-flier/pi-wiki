@@ -25,9 +25,13 @@ import { VaultEntityResolver } from "../adapters/markdown/vault-entity-resolver.
 import { FederatedQueryService } from "../application/federated-query-service.ts";
 import { createLibraryFusion } from "../adapters/retrieval/library-fusion.ts";
 import { FederatedEntityResolver } from "../adapters/markdown/federated-entity-resolver.ts";
-import type { DuplicatePolicy, LibraryFusionName } from "../ports/library-fusion.ts";
 import type { LibraryRef } from "../domain/library.ts";
 import { loadConfig, type WikiConfig } from "./config.ts";
+import {
+  DEFAULT_DUPLICATE_POLICY,
+  DEFAULT_LIBRARY_FUSION,
+  FEDERATED_TOTAL_CHARS,
+} from "./federation-defaults.ts";
 import { resolveLibraries, resolveVaultRoot } from "./libraries.ts";
 import { createQueryContainer, type QueryContainer } from "./create-query-container.ts";
 import type { IngestState, IngestWorkspace } from "../ports/ingest-workspace.ts";
@@ -143,30 +147,11 @@ export async function createServices(options: {
 }
 
 /**
- * Fusion used when a project links other vaults. Exported so a bench can override it.
- *
- * Measured on three vaults (24/10/3 notes): `global-rrf` beats
- * `normalized-score` by 3% of owner top-3 coverage. A third strategy that
- * reserved slots per library first landed within run-to-run noise of
- * `global-rrf` because RRF already interleaves by rank, so it was dropped
- * instead of shipped; the bench (`scripts/lab/multi-vault-bench.ts`) still
- * measures the two survivors.
+ * The federation numbers live in a leaf module so the read-only MCP server can
+ * use them without importing this file, which owns writers. Re-exported here
+ * because a bench and this file both read them by this path.
  */
-export const DEFAULT_LIBRARY_FUSION: LibraryFusionName = "global-rrf";
-/**
- * Duplicate rule used when a project links other vaults.
- *
- * `merge-title` saved 0.4 slots and 8% of context but cost 3% of owner top-3
- * coverage, so the shipped default keeps both copies and their provenance.
- */
-export const DEFAULT_DUPLICATE_POLICY: DuplicatePolicy = "keep-all";
-
-/**
- * Body-character ceiling for a federated answer. A project-only query keeps no
- * ceiling, so linking a vault can only add an upper bound, never change the
- * single-vault prompt.
- */
-const FEDERATED_TOTAL_CHARS = 24_000;
+export { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION } from "./federation-defaults.ts";
 
 /**
  * One service container per project directory, created on first use so loading

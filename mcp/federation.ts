@@ -18,20 +18,15 @@ import { FederatedEntityResolver } from "../core/adapters/markdown/federated-ent
 import { createLibraryFusion } from "../core/adapters/retrieval/library-fusion.ts";
 import { createQueryContainer, type QueryContainer } from "../core/bootstrap/create-query-container.ts";
 import { resolveLibraries } from "../core/bootstrap/libraries.ts";
+import {
+  DEFAULT_DUPLICATE_POLICY,
+  DEFAULT_LIBRARY_FUSION,
+  FEDERATED_TOTAL_CHARS,
+} from "../core/bootstrap/federation-defaults.ts";
 import type { LibraryRef, LibrarySet } from "../core/domain/library.ts";
-import type { DuplicatePolicy, LibraryFusionName } from "../core/ports/library-fusion.ts";
 
 /** Same `.pi` the extension reads; `CONFIG_DIR_NAME` in the Pi package. */
 const CONFIG_DIR_NAME = ".pi";
-
-/** From `DEFAULT_LIBRARY_FUSION` in `core/bootstrap/create-services.ts`. */
-const DEFAULT_LIBRARY_FUSION: LibraryFusionName = "global-rrf";
-
-/** From `DEFAULT_DUPLICATE_POLICY` in `core/bootstrap/create-services.ts`. */
-const DEFAULT_DUPLICATE_POLICY: DuplicatePolicy = "keep-all";
-
-/** From `FEDERATED_TOTAL_CHARS` in `core/bootstrap/create-services.ts`. */
-const FEDERATED_TOTAL_CHARS = 24_000;
 
 /** Everything one question needs: which libraries, and the fused querier. */
 export interface ReadScope {
