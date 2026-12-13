@@ -99,11 +99,6 @@ test("derived files in the template working tree are never copied", async (t) =>
 
 test("a non-empty directory is refused, named, and left untouched", async (t) => {
   for (const [label, setup, expected] of [
-    [
-      "git init'd repository",
-      async (dir: string) => execFileSync("git", ["init", "-q", dir]),
-      [".git"],
-    ],
     ["editor noise only", async (dir: string) => writeFile(join(dir, ".DS_Store"), "x"), [".DS_Store"]],
     ["a README", async (dir: string) => writeFile(join(dir, "README.md"), "# hi\n"), ["README.md"]],
   ] as Array<[string, (dir: string) => Promise<unknown>, string[]]>) {
@@ -120,6 +115,49 @@ test("a non-empty directory is refused, named, and left untouched", async (t) =>
     assert.equal(existsSync(join(dir, ".wiki")), false, `${label}: no .wiki/ residue`);
     assert.equal(existsSync(join(dir, "index.md")), false, `${label}: no partial copy`);
   }
+});
+
+test("tooling directories alone do not block init", async (t) => {
+  for (const [label, setup] of [
+    ["git init", async (dir: string) => execFileSync("git", ["init", "-q", dir])],
+    [
+      "project MCP config",
+      async (dir: string) => {
+        await mkdir(join(dir, ".pi"), { recursive: true });
+        await writeFile(join(dir, ".pi", "mcp.json"), "{}", "utf8");
+      },
+    ],
+    [
+      "agent config",
+      async (dir: string) => {
+        await mkdir(join(dir, ".agent"), { recursive: true });
+        await writeFile(join(dir, ".agent", "settings.json"), "{}", "utf8");
+      },
+    ],
+  ] as Array<[string, (dir: string) => Promise<unknown>]>) {
+    const dir = await scratch(t);
+    await setup(dir);
+
+    const { notices } = await run(dir);
+
+    assert.match(notices[0] ?? "", /Initialised a wiki vault/, `${label}: init proceeds`);
+    assert.equal(existsSync(join(dir, "index.md")), true, `${label}: the vault is there`);
+    assert.equal(existsSync(join(dir, ".wiki", "config.yaml")), true, `${label}: config is there`);
+  }
+});
+
+test("a stray file still blocks init beside a tooling directory", async (t) => {
+  const dir = await scratch(t);
+  await mkdir(join(dir, ".pi"), { recursive: true });
+  await writeFile(join(dir, ".pi", "mcp.json"), "{}", "utf8");
+  await writeFile(join(dir, "README.md"), "# hi\n", "utf8");
+
+  const { notices } = await run(dir);
+
+  assert.match(notices[0] ?? "", /Not initialised/);
+  assert.match(notices[0] ?? "", /Blocking entries: README\.md/);
+  assert.doesNotMatch(notices[0] ?? "", /Blocking entries: .*\.pi/);
+  assert.equal(existsSync(join(dir, "index.md")), false);
 });
 
 test("an initialised vault is reported as such and not rewritten", async (t) => {

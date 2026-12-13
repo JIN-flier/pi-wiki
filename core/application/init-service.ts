@@ -25,6 +25,17 @@ export const DERIVED_VAULT_PATHS: readonly string[] = [
   ".wiki/transactions",
 ];
 
+/**
+ * Hidden entries that belong to the developer's tooling, not to the vault.
+ *
+ * A directory that has been `git init`ed, or that already carries the MCP
+ * config in `.pi/`, is still empty as far as initialising is concerned. Without
+ * this, the file that makes `wiki_write_init` reachable over MCP is the same
+ * file that makes it refuse. Nothing here is copied or overwritten, so the
+ * entries survive untouched.
+ */
+export const NON_BLOCKING_ENTRIES: readonly string[] = [".git", ".pi", ".agent"];
+
 export type InitOutcome =
   | { kind: "initialised"; root: string; entries: string[] }
   | { kind: "already-initialised"; root: string; entries: string[] }
@@ -91,7 +102,9 @@ async function classify(root: string): Promise<Classification> {
     throw error;
   }
   if (entries.length === 0) return { kind: "empty" };
-  return isInitialisedVault(root) ? { kind: "vault", entries } : { kind: "occupied", entries };
+  if (isInitialisedVault(root)) return { kind: "vault", entries };
+  const blocking = entries.filter((entry) => !NON_BLOCKING_ENTRIES.includes(entry));
+  return blocking.length === 0 ? { kind: "empty" } : { kind: "occupied", entries: blocking };
 }
 
 async function copyTemplate(source: string, destination: string, prefix = ""): Promise<void> {
