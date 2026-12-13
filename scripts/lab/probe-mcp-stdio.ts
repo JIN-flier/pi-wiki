@@ -70,6 +70,37 @@ async function connect(entry: string): Promise<McpClient> {
   return client;
 }
 
+// ------------------------------------------------------------- protocol mode
+// What each client shape sees. `auto` is the client's default: it sends
+// `initialize` and stays on the earlier revision unless the server rejects it.
+// `2026-07-28` is the stateless revision the server is built for.
+async function negotiated(mode: "auto" | "2026-07-28"): Promise<string> {
+  const transport = new StdioTransport({
+    command: process.execPath,
+    args: [join(PACKAGE_ROOT, "mcp/serve-read.ts"), "--project", project],
+    cwd: PACKAGE_ROOT,
+    stderr: "pipe",
+  });
+  const client = new McpClient({
+    name: "pi-wiki-probe",
+    version: "0.0.0",
+    ...(mode === "auto" ? {} : { protocol: mode }),
+  });
+  try {
+    await client.connect(transport);
+    const tools = await client.listTools();
+    return `${mode}: protocol=${client.protocolVersion ?? "none"} tools=${tools.length}`;
+  } finally {
+    await client.close();
+  }
+}
+
+const auto = await negotiated("auto");
+const stateless = await negotiated("2026-07-28");
+console.log(`      ${auto}`);
+console.log(`      ${stateless}`);
+check(stateless.endsWith("tools=2"), "the stateless 2026-07-28 client lists both read tools");
+
 // ------------------------------------------------------------------ read server
 const read = await connect("mcp/serve-read.ts");
 const readTools = await read.listTools();

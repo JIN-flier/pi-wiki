@@ -71,6 +71,30 @@ Pi reads `.pi/mcp.json` after project trust, so linking the read server this way
 is the trust decision. `@earendil-works/pi-mcp` names the tools
 `mcp__pi_wiki__wiki_read_search` and `mcp__pi_wiki_write__wiki_write_commit`.
 
+## Protocol
+
+Built on `@modelcontextprotocol/server` 2.5.0, whose target is the stateless
+`2026-07-28` revision. That is the supported path, and the one these servers
+speak when a client asks for it.
+
+V1 is untested. An initialize-era client is answered today, and one such client
+completed `listTools` and tool calls during bring-up, but nothing beyond that
+first call is checked. Treat the initialize path as untested, not supported.
+
+`node scripts/lab/probe-mcp-stdio.ts` prints what each client shape negotiates.
+
+## Concurrency
+
+One writer per vault, by convention rather than by lock. Ingesting one vault
+from two places at once is not a workload this serves, so there is no lockfile
+and no run lease. The path stays optimistic.
+
+What still holds under a race: every published file lands through a temp file
+and a rename, and `commit()` re-checks the input hash and the run status first.
+What does not: two clients committing the same run can both pass the status
+check and both publish. If that ever becomes real, the fix belongs in
+`core/application/ingest-service.ts`, not in this layer.
+
 ## Probes
 
 Three throwaway checks under `scripts/lab/`, each exiting non-zero on a broken

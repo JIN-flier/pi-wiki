@@ -5,6 +5,9 @@
  * for the same reason the extension does it lazily: constructing it writes
  * `.wiki/index.db`, and `wiki_write_init` needs a directory it can still copy
  * the template into.
+ *
+ * One writer per vault, by convention: no lock, no lease. `mcp/README.md` says
+ * what that does and does not protect.
  */
 import { createServices, type WikiServices } from "../../core/bootstrap/create-services.ts";
 import type { Capability } from "../contract.ts";
