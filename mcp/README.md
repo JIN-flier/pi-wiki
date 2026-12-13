@@ -48,11 +48,36 @@ the run identity, then staging, lint and commit act on `run_id`.
 
 ## Client config
 
+Two entries, because the read and the write capability are separate processes.
+Paths are absolute; `--project` is what the server binds to, not the client's
+working directory.
+
 ```json
 {
   "mcpServers": {
-    "pi-wiki": { "command": "node", "args": ["mcp/serve-read.ts"] },
-    "pi-wiki-write": { "command": "node", "args": ["mcp/serve-write.ts"] }
+    "pi-wiki": {
+      "command": "node",
+      "args": ["/abs/pi-wiki/mcp/serve-read.ts", "--project", "/abs/project"]
+    },
+    "pi-wiki-write": {
+      "command": "node",
+      "args": ["/abs/pi-wiki/mcp/serve-write.ts", "--project", "/abs/project"]
+    }
   }
 }
+```
+
+Pi reads `.pi/mcp.json` after project trust, so linking the read server this way
+is the trust decision. `@earendil-works/pi-mcp` names the tools
+`mcp__pi_wiki__wiki_read_search` and `mcp__pi_wiki_write__wiki_write_commit`.
+
+## Probes
+
+Three throwaway checks under `scripts/lab/`, each exiting non-zero on a broken
+guarantee:
+
+```sh
+node scripts/lab/probe-mcp-imports.ts    # read server imports no writer
+node scripts/lab/probe-mcp-readonly.ts   # a linked vault is byte-identical after reads and writes
+node scripts/lab/probe-mcp-stdio.ts      # real client over stdio, and a run survives its opener
 ```
