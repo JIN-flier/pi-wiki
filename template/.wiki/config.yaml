@@ -1,5 +1,6 @@
 # Vault layout, stored data and rebuild rules.
-# Every path here is relative to the vault root (vault.root).
+# The root and content directories are fixed. Staging, transactions and the
+# index database may be relocated using paths relative to this vault.
 vault:
   root: .
 
