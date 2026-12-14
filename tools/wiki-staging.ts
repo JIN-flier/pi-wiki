@@ -13,6 +13,7 @@ import type { ChangeAction, ChangeKind } from "../core/ports/ingest-workspace.ts
 import type { PreparedRun } from "../core/application/ingest-service.ts";
 import type { KnowledgeType } from "../core/domain/knowledge.ts";
 import { isKnowledgeType } from "../core/domain/knowledge.ts";
+import { publishedVault, readPublished } from "../core/application/read-published.ts";
 import { renderMarkdown } from "../core/adapters/validation/frontmatter.ts";
 import { formatLintReport } from "./wiki-lint.ts";
 
@@ -23,7 +24,7 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_stage_write",
     label: "Wiki Stage Write",
     description:
-      "Write one candidate Markdown file into the active ingest staging area. Core resolves the target path and allocates stable ids. Use kind source for the source note, knowledge for each extracted note (type concept|method|topic|question), map for a MOC, index for index.md. Rewriting an existing candidate: pass the id returned earlier.",
+      "Stage complete Markdown. The run supplies the source ID. For knowledge, pass the allocated or published ID and the note type. Pass target for a map. The index uses index.md. The first staged write sets the path.",
     promptSnippet: "wiki_stage_write stages one candidate Markdown file in the ingest run",
     promptGuidelines: [
       "Use wiki_stage_write for every candidate file; never edit published vault files during ingest.",
@@ -32,7 +33,7 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     parameters: Type.Object({
       kind: Type.String({ description: "source, knowledge, map or index" }),
       action: Type.Optional(Type.String({ description: "create (default) or update" })),
-      id: Type.Optional(Type.String({ description: "Published id for updates, or the id an earlier write returned" })),
+      id: Type.Optional(Type.String({ description: "Allocated or published knowledge ID. A source ID must match the run." })),
       type: Type.Optional(Type.String({ description: "Knowledge type: concept, method, topic, question" })),
       target: Type.Optional(Type.String({ description: "Map name or explicit target for map candidates" })),
       slug: Type.Optional(
@@ -112,7 +113,7 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_allocate_id",
     label: "Wiki Allocate Id",
     description:
-      "Allocate a stable knowledge id and target path before writing the note, so other notes can link to it. Pass the returned id as `id` to wiki_stage_write.",
+      "Allocate a stable knowledge ID. A slug gives a path preview. Pass the returned id as `id` to wiki_stage_write.",
     promptSnippet: "wiki_allocate_id reserves a knowledge id before the note exists",
     parameters: Type.Object({
       type: Type.String({ description: "Knowledge type: concept, method, topic, question" }),
@@ -191,11 +192,11 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     promptSnippet: "wiki_search finds existing knowledge and sources before extracting new notes",
     parameters: Type.Object({
       query: Type.String({ description: "Topic or keywords" }),
-      top_k: Type.Optional(Type.Number({ description: "How many fused hits to return", default: 10 })),
+      top_k: Type.Optional(Type.Number({ description: "How many fused hits to return" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const services = await cache.get(ctx);
-      const result = await services.queryService.query(params.query, { topK: params.top_k ?? 10 });
+      const result = await services.queryService.query(params.query, { topK: params.top_k });
       const lines = result.hits.map(
         (hit) =>
           `${hit.rank}. [${hit.entityType}] ${hit.id} | ${String(
@@ -203,11 +204,13 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
           )} | via ${hit.retrievedBy.join(",")}${hit.snippet ? `\n   ${hit.snippet}` : ""}`,
       );
       if (result.failures.length > 0) {
-        lines.push(`retriever failures: ${result.failures.map((failure) => failure.retriever).join(", ")}`);
+        const label = result.status === "failed" ? "Retrieval unavailable" : "Retrieval degraded";
+        const reasons = result.failures.map(({ retriever, message }) => `${retriever}: ${message}`);
+        lines.unshift(`${label}. ${reasons.join("; ")}`);
       }
       return {
         content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "no matches" }],
-        details: { hits: result.hits, failures: result.failures },
+        details: { status: result.status, hits: result.hits, failures: result.failures },
       };
     },
   });
@@ -222,15 +225,10 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const services = await cache.get(ctx);
-      const snapshot = await services.vault.snapshot();
-      const byId = [...snapshot.sources, ...snapshot.knowledge].find((entity) => entity.id === params.id);
-      const path = byId?.path ?? params.path;
-      if (!path) throw new Error("pass id or path");
-      const doc = await services.vault.read(path);
-      if (!doc) throw new Error(`${path} does not exist`);
+      const doc = await readPublished([publishedVault(services.vault)], params);
       return {
-        content: [{ type: "text", text: renderMarkdown(doc.frontmatter, doc.body) }],
-        details: { path },
+        content: [{ type: "text", text: renderMarkdown({ ...doc.frontmatter }, doc.body) }],
+        details: { path: doc.path },
       };
     },
   });
@@ -268,7 +266,7 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_abandon",
     label: "Wiki Abandon Run",
     description:
-      "Discard an ingest run that will not be committed: removes its staging directory and journal. The inbox input stays where it is.",
+      "Discard unpublished staging. The inbox input and retained audit records stay in place. Recover pending transactions first.",
     parameters: Type.Object({ run_id: Type.Optional(Type.String()) }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const services = await cache.get(ctx);

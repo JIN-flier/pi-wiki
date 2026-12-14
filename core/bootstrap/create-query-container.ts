@@ -13,12 +13,14 @@ import { QmdStore, type IndexOpen } from "../adapters/qmd/qmd-indexer.ts";
 import { RrfFusion } from "../adapters/retrieval/rrf-fusion.ts";
 import { WikiRetriever } from "../adapters/retrieval/wiki-retriever.ts";
 import { RetrievalService, type RetrieverRegistration } from "../application/retrieval-service.ts";
+import { publishedVault } from "../application/read-published.ts";
+import type { VaultReader } from "../ports/vault-repository.ts";
 import type { LibraryRef } from "../domain/library.ts";
 import { loadConfig } from "./config.ts";
 
 export interface QueryContainer {
   ref: LibraryRef;
-  vault: MarkdownVault;
+  vault: VaultReader;
   indexStatus: "ready" | "missing" | "unusable";
   indexMessage?: string;
   retrieval: RetrievalService;
@@ -28,7 +30,7 @@ export interface QueryContainer {
 
 export async function createQueryContainer(ref: LibraryRef): Promise<QueryContainer> {
   const config = await loadConfig(ref.root);
-  const vault = new MarkdownVault(ref.root);
+  const vault = publishedVault(new MarkdownVault(ref.root));
   const opened: IndexOpen = QmdStore.openExisting(join(ref.root, config.index.database));
   const store = opened.status === "ready" ? opened.store : null;
 
@@ -36,7 +38,7 @@ export async function createQueryContainer(ref: LibraryRef): Promise<QueryContai
   const bm25 = config.retrieval.retrievers.bm25;
   if (bm25?.enabled !== false && store) {
     registrations.push({
-      retriever: new QmdRetriever(store, bm25?.top_k ?? 20, ref.id),
+      retriever: new QmdRetriever(store, vault, bm25?.top_k ?? 20, ref.id),
       topK: bm25?.top_k ?? 20,
       enabled: true,
     });

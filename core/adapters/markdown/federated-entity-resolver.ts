@@ -7,13 +7,13 @@
  */
 import type { RetrievalHit } from "../../domain/retrieval.ts";
 import type { EntityResolution, EntityResolver, ResolvedEntity } from "../../ports/entity-resolver.ts";
-import type { VaultRepository } from "../../ports/vault-repository.ts";
+import type { VaultReader } from "../../ports/vault-repository.ts";
 import { VaultEntityResolver } from "./vault-entity-resolver.ts";
 
 export class FederatedEntityResolver implements EntityResolver {
-  private readonly vaults: Map<string, VaultRepository>;
+  private readonly vaults: Map<string, VaultReader>;
 
-  constructor(vaults: Map<string, VaultRepository>) {
+  constructor(vaults: Map<string, VaultReader>) {
     this.vaults = vaults;
   }
 

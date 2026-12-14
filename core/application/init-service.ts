@@ -1,5 +1,5 @@
 /**
- * Vault initialisation: copy the shipped template into an empty directory.
+ * Vault initialisation: copy the shipped template into an eligible project.
  *
  * One writer for both entry points — the `/wiki-init` command and
  * `scripts/init-vault.ts` — so the policy, the template content and the message
@@ -151,7 +151,7 @@ export function describeInit(outcome: InitOutcome): {
         lines: [
           `Not initialised: ${outcome.root} is not empty. Nothing was written.`,
           `Blocking entries: ${outcome.blocking.join(", ")}`,
-          `Initialise in an empty directory; this command never merges into existing files.`,
+          `Use an empty directory or one containing only ${NON_BLOCKING_ENTRIES.join(", ")}.`,
         ],
       };
   }

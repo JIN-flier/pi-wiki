@@ -11,8 +11,8 @@ import { readTools } from "../tools/read.ts";
 
 export const LIBRARIES_URI = "wiki://libraries";
 
-export function readCapability(project: string): Capability {
-  const side = new ReadSide();
+export function readCapability(project: string, { allowLinked = false } = {}): Capability {
+  const side = new ReadSide({ allowLinked });
   return {
     name: "pi-wiki-read",
     tools: readTools(project, side),
