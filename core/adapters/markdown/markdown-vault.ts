@@ -5,6 +5,7 @@
  * replaced are copied into a backup directory first, so the journal can undo a
  * partially applied commit.
  */
+import { constants } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
@@ -19,6 +20,7 @@ import type {
   VaultRepository,
   VaultSnapshot,
 } from "../../ports/vault-repository.ts";
+import { fileDigest, sha256File } from "../validation/hash.ts";
 import { parseMarkdown } from "../validation/frontmatter.ts";
 
 const SCAN_ROOTS = ["sources", "wiki", "maps"] as const;
@@ -119,23 +121,23 @@ export class MarkdownVault implements VaultRepository {
   async publish(changes: VaultChange[], options: PublishOptions = {}): Promise<void> {
     for (const change of changes) {
       const target = this.absolute(change.target);
-      if (options.backupDir) {
+      let before = options.beforeSha256;
+      if (options.backupDir && before === undefined) before = await fileDigest(target);
+      if (options.backupDir && before) {
         const backup = join(options.backupDir, change.target);
-        if (await this.exists(change.target)) {
-          await mkdir(dirname(backup), { recursive: true });
-          await copyFile(target, backup);
+        const saved = await fileDigest(backup);
+        if (saved === null) {
+          await writeFileAtomic(backup, { sourcePath: target }, before, null);
+        } else if (saved !== before) {
+          throw new Error(`Damaged backup: ${backup}`);
         }
       }
-      await writeFileAtomic(target, change.content);
+      await writeFileAtomic(target, change.content, options.sha256, before);
     }
   }
 
-  async copyIntoVault(sourcePath: string, target: string): Promise<void> {
-    const absoluteTarget = this.absolute(target);
-    await mkdir(dirname(absoluteTarget), { recursive: true });
-    const temporary = `${absoluteTarget}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-    await copyFile(sourcePath, temporary);
-    await rename(temporary, absoluteTarget);
+  async copyIntoVault(sourcePath: string, target: string, options?: PublishOptions): Promise<void> {
+    await this.publish([{ target, content: { sourcePath } }], options);
   }
 
   async remove(relPath: string): Promise<void> {
@@ -143,11 +145,20 @@ export class MarkdownVault implements VaultRepository {
   }
 }
 
-async function writeFileAtomic(target: string, content: string): Promise<void> {
+async function writeFileAtomic(
+  target: string, content: VaultChange["content"], expected?: string, before?: string | null,
+): Promise<void> {
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-  await writeFile(temporary, content, "utf8");
-  await rename(temporary, target);
+  try {
+    if (typeof content === "string") await writeFile(temporary, content, { flag: "wx" });
+    else await copyFile(content.sourcePath, temporary, constants.COPYFILE_EXCL);
+    if (expected && await sha256File(temporary) !== expected) throw new Error(`Hash mismatch for ${target}`);
+    if (before !== undefined && await fileDigest(target) !== before) throw new Error(`Target changed: ${target}`);
+    await rename(temporary, target);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 async function listMarkdown(dir: string): Promise<string[]> {
