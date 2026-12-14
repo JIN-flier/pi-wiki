@@ -8,9 +8,9 @@ description: Extract one source document into the Markdown wiki. Use inside a /w
 Core has already prepared a staging run. Your job is the semantic half: read the
 document, write the source note and the knowledge notes, then pass lint.
 
-You do not decide where files live, what an id is, or when the vault changes.
-`wiki_stage_write` returns the id and target path for each candidate. `wiki_commit`
-publishes, and it refuses unless lint passes.
+`wiki_stage_write` reports the action, target and `staged_path`. Only source
+and knowledge notes have IDs. The first successful write fixes their paths
+even if you change the title. `wiki_commit` requires a full lint pass.
 
 ## Read the references first
 
@@ -52,6 +52,25 @@ publishes, and it refuses unless lint passes.
    reached the run is marked failed: stop this file and let Core decide what
    happens next via `wiki_ingest_next`.
 
+## Staging examples
+
+Each row shows a call to `wiki_stage_write` in the active run and the values
+in its reply. Replace `sourceMd` and `noteMd` with complete Markdown, including
+frontmatter. Use the actual IDs and their last UUID fields for the placeholders.
+The example titles are "Signals" and "Filtering". The vault already has an index.
+
+| Input | Reply |
+| --- | --- |
+| `{kind: "source", content: sourceMd}` | `staged create sources/src-signals-<tail>/src-signals-<tail>.md`, `id: <source_id>`, `staged_path: changes/sources/src-signals-<tail>/src-signals-<tail>.md` |
+| `{kind: "knowledge", type: "concept", id: noteId, content: noteMd}` | `staged create wiki/concepts/kn-filtering-<tail>.md`, `id: <noteId>`, `staged_path: changes/wiki/concepts/kn-filtering-<tail>.md` |
+| `{kind: "map", target: "AI", content: "# AI"}` | `staged create maps/AI.md`, `staged_path: changes/maps/AI.md` |
+| `{kind: "index", action: "update", content: "# Topics"}` | `staged update index.md`, `staged_path: changes/index.md` |
+
+The run supplies the source ID. Put it in the source frontmatter. For a new
+knowledge note, use the ID from `wiki_allocate_id`. Its optional slug gives
+a provisional path. Use the target returned by `wiki_stage_write` for later
+reads. The action defaults to `create`. Use `update` for a published target.
+
 ## Batch
 
 One `/wiki-ingest` call covers the whole inbox, one file at a time. Core hands
@@ -65,7 +84,8 @@ Each file it returns is a fresh unit: read that document, search for its own
 subjects, and do not carry facts, ids or subjects over from the previous file.
 When `wiki_ingest_next` reports `done`, write the batch report.
 
-A file that fails lint twice is quarantined by Core and skipped from then on.
+Core quarantines a file after `ingest.max_attempts` failed runs. One run can
+include multiple lint rounds.
 Core never deletes or moves the inbox file: the inbox is a log of what was
 imported, and the source copy is what proves it.
 

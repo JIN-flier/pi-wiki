@@ -1,9 +1,7 @@
 /**
  * `/wiki-init` — initialise a wiki vault in the project directory, in place.
  *
- * Pure filesystem work: no service container, no model call. It must not touch
- * `ServiceCache` first, because constructing services writes `.wiki/index.db`
- * into the directory and that would make the target non-empty.
+ * Copies the template directly, without opening a session or calling a model.
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";

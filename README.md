@@ -13,15 +13,20 @@ derived and rebuildable.
 pi install https://github.com/JIN-flier/pi-wiki.git    # or pi install ./
 ```
 
-Then, inside a vault (this repository is one):
+In Pi, run `/wiki-init` in a new project. Put documents in `inbox/` and run the following commands.
 
 ```bash
 /wiki-ingest                      # ingests every new inbox file, one skill turn each
 /wiki-query "How does neural relational inference work?"
+```
+
+For development, run these commands from the package checkout.
+
+```bash
 npm test                          # tests over ingest, lint, recovery, retrieval, naming
-npm run lint:vault                # vault-wide deterministic check, exit 1 on errors
-npm run rebuild:index             # rebuild the SQLite index from Markdown
-node scripts/migrate-filenames.ts . --apply   # rename notes to <prefix>-<slug>-<tail>
+npm run lint:vault -- /path/to/vault  # vault-wide deterministic check, exit 1 on errors
+npm run rebuild:index -- /path/to/vault  # rebuild the SQLite index from Markdown
+node scripts/migrate-filenames.ts /path/to/vault --apply   # rename notes to <prefix>-<slug>-<tail>
 ```
 
 Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
@@ -29,21 +34,21 @@ Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 
 ## Commands
 
-| Command                              | What it does                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/wiki-init`                         | Takes no arguments. Copies `template/` into the current directory, in place, and calls no model. A directory that is not empty is refused with the blocking entries named and nothing written; `.git/`, `.pi/` and `.agent/` do not count as content, so a `git init`ed project or one that already holds its MCP config can still be initialised; an existing complete vault is reported and left alone |
-| `/wiki-ingest`                       | Takes no arguments. `IngestService.prepareNext` opens a run for the next new inbox file and hands it to the `wiki-ingest` skill; the skill calls `wiki_ingest_next` until Core reports `done`                                                                                                                                                                                                            |
-| `/wiki-query <question> [--top-k N]` | Runs enabled retrievers, fuses with RRF, builds cited context, asks the agent to answer from it                                                                                                                                                                                                                                                                                                          |
+| Command | What it does |
+| --- | --- |
+| `/wiki-init` | Copies the template in place without calling a model. Only `.git/`, `.pi/` and `.agent/` may already exist. It reports other entries and leaves an existing vault untouched. |
+| `/wiki-ingest` | Opens a run for each new inbox file. The skill calls `wiki_ingest_next` until Core reports `done`. |
+| `/wiki-query <question> [--top-k N]` | Fuses search results, builds cited context and asks the agent to answer from it. |
 
 ## Tools
 
 | Tool                                  | Purpose                                                                                      |
 | ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `wiki_allocate_id`                    | Reserve a knowledge id and target path before the note exists                                |
+| `wiki_allocate_id`                    | Allocate a knowledge ID. A slug gives a path preview. The first staged write sets the path.  |
 | `wiki_stage_write`                    | Write one candidate into the active staging run                                              |
 | `wiki_stage_read` / `wiki_stage_list` | Read back candidates                                                                         |
 | `wiki_search`                         | Hybrid search over published knowledge, used for merge decisions                             |
-| `wiki_read`                           | Read one published entity, frontmatter included                                              |
+| `wiki_read`                           | Read one published source or knowledge note. If supplied, ID and path must match the same note. |
 | `wiki_lint`                           | Deterministic checks, `scope: staged` or `vault`                                             |
 | `wiki_ingest_next`                    | Open the next new inbox file, or report `done`                                               |
 | `wiki_commit`                         | Re-runs lint, then publishes, updates manifest, syncs index; leaves the inbox file untouched |
@@ -52,24 +57,26 @@ Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 
 ## Guarantees and how they are enforced
 
-- **Code and vault are separate.** The package ships the vault as `template/`;
-  `core/application/init-service.ts` copies it and refuses to overwrite a
-  non-empty directory. Two entry points — `/wiki-init` and
-  `scripts/init-vault.ts` — are adapters over that one writer, so the policy, the
-  copied set and the message cannot drift. Runtime state (`index.db`, manifest,
-  ledger, staging, transactions) is never copied, so initialising from a working
-  tree cannot ship a stale index. Nothing in the package writes into a knowledge
-  base except through the configured commands.
-- **Staging is not the vault.** Staged candidates live under `.wiki/staging/` and
-  never enter the index. Commit is the only writer of `sources/`, `wiki/`, `maps/`.
-- **Recoverable commit.** Every commit writes a journal with backups before it
-  touches a file, and applies each file through a temporary file plus rename.
-  Recovery rolls forward when candidates still exist, rolls back when they do not.
+- **Initialisation.** Both `/wiki-init` and `scripts/init-vault.ts` follow the
+  [same directory rules](#commands). For example, a project containing only
+  `.git/` is eligible. Adding `README.md` blocks initialisation. The copy
+  excludes the index, manifest, ledger, staging and transaction data.
+- **Staging.** A full run needs exactly one source matching its assigned ID.
+  Use a targeted lint check while editing individual files. See the
+  [staging examples](skills/wiki-ingest/SKILL.md#staging-examples).
+- **Recovery.** A transaction records file hashes and preserves the first backup
+  of each replaced file. Recovery checks the stored original against the input
+  hash before using it. When rollback cannot safely restore a file, recovery
+  reports the run and keeps its journal and backups for another attempt.
+  After publication, `index_pending` means the Markdown is available and the
+  next recovery will retry indexing. Set `ingest.keep_transactions: true` to
+  retain completed journals and backups for auditing. By default, the service
+  removes them after a successful sync or rollback.
 - **Identity is stable.** Ids are UUIDv7 with `src-` / `kn-` prefixes and never
-  derive from titles. Paths are derived from ids in one place (`core/domain/identity.ts`).
-- **Rebuildable derivations.** `manifest.json` is rebuilt from published Markdown;
-  `index.db` is rebuilt from published Markdown (`npm run rebuild:index`). Neither
-  may hold content the vault does not.
+  derive from titles. File names combine a slug with the ID suffix.
+- **Search index.** The index can lag behind changes to Markdown. Run
+  `npm run rebuild:index -- /path/to/vault` to refresh it. Search checks
+  indexed hits against published notes before returning them.
 - **Deterministic gate.** `wiki_lint` runs no model, writes nothing, and reports
   `code`, `file`, `field`, `message`, `suggestion`. Commit refuses on any error.
 - **Bounded retrieval.** The wiki retriever caps depth and node count; RRF merges
@@ -77,9 +84,16 @@ Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 
 ## Configuration
 
-`.wiki/config.yaml` controls paths, retrievers (`enabled`, `top_k`), fusion
-(`rrf_k`, `fused_top_k`), ingest limits, and the schema version. Defaults live in
-`core/bootstrap/config.ts`; a missing config file is valid.
+[`.wiki/config.yaml`](template/.wiki/config.yaml) configures retrievers,
+fusion, ingest limits and storage. Missing settings use the defaults in
+`core/bootstrap/config.ts`. A malformed file or unsupported schema version
+blocks writes. Federated reads report and skip the affected vault.
+
+Keep `vault.root` at `.` and the content directories at `inbox`, `sources`,
+`wiki` and `maps`. You can move `paths.staging`, `paths.transactions` and
+`index.database` within the vault. Use separate relative paths outside the
+content directories and avoid dot segments.
+The caller's `top_k` or `--top-k` overrides `retrieval.fused_top_k`.
 
 ### Answering from other vaults
 
@@ -102,7 +116,10 @@ write:
 - A missing path, a directory that is not a vault, an incompatible schema, a
   duplicate label and an untrusted project are each reported and skipped; the
   rest of the answer stands.
-- `/wiki-query` fuses every library. `/wiki-ingest`, `/wiki-init` and the
+- Pi reads linked libraries only for trusted projects. The standalone
+  [MCP read server](mcp/README.md) defaults to the local vault. Start it with
+  `--allow-linked` to allow the libraries listed by the project.
+- `/wiki-query` fuses every authorised library. `/wiki-ingest`, `/wiki-init` and the
   `wiki_search` tool stay on the project's own vault.
 
 ## Acknowledgments

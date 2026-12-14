@@ -1,7 +1,3 @@
-/**
- * `/wiki-init` contract: initialise in place, write nothing when the directory
- * is not empty, never call a model, and share one writer with `scripts/init-vault.ts`.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -60,7 +56,6 @@ test("wiki-init initialises the current directory in place, without a model call
     "sources",
     "wiki",
   ]);
-  // No service container was constructed: constructing one creates index.db.
   assert.equal(existsSync(join(dir, ".wiki", "index.db")), false);
   assert.equal(isInitialisedVault(dir), true);
 });

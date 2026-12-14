@@ -5,7 +5,7 @@ adds behaviour: each tool is the extension tool of the same name, and the read
 server answers with the same federated context `/wiki-query` builds.
 
 ```sh
-node mcp/serve-read.ts  [--project <dir>]
+node mcp/serve-read.ts  [--project <dir>] [--allow-linked]
 node mcp/serve-write.ts [--project <dir>]
 ```
 
@@ -14,13 +14,20 @@ is the project it launched the server in.
 
 ## Read server
 
-Reads this project's vault and every vault it links in `<project>/.pi/pi-wiki.json`.
-It holds no writer, so it cannot change any of them.
+The read server opens the local vault by default. To include linked vaults,
+review `<project>/.pi/pi-wiki.json` and pass `--allow-linked` in the read
+server's arguments. The flag authorizes the list for the life of the process,
+including edits to that file. Without it, the server skips links and reports
+`UNTRUSTED_PROJECT` if the list exists.
+
+The Pi extension uses Pi's project trust for `/wiki-query`. It follows links
+only in trusted projects. The MCP process needs its own flag even when Pi
+starts it. Both paths open linked indexes read-only.
 
 | Tool | Reads |
 | --- | --- |
-| `wiki_read_search` | Hybrid search across every linked vault, fused, with the answer context |
-| `wiki_read_get` | One published entity by id or path, local vault first |
+| `wiki_read_search` | Hybrid search across authorized vaults, with answer context |
+| `wiki_read_get` | One published source or knowledge note by id or path, local vault first. Both selectors must match the same note if supplied together. |
 
 Resource `wiki://libraries` is the same list `resolveLibraries` returns:
 `{ local, linked[], issues[] }`. A library that could not be read is named in
@@ -32,7 +39,7 @@ Owns the vault this project writes to.
 
 | Tool | Effect |
 | --- | --- |
-| `wiki_write_init` | Copy the vault template into an empty project |
+| `wiki_write_init` | Copy the vault template into an [eligible directory](../README.md) |
 | `wiki_write_ingest_next` | Open the next inbox file as a staging run |
 | `wiki_write_allocate_id` | Reserve a stable knowledge id |
 | `wiki_write_stage_write` | Stage one candidate file |
@@ -67,8 +74,10 @@ working directory.
 }
 ```
 
-Pi reads `.pi/mcp.json` after project trust, so linking the read server this way
-is the trust decision. `@earendil-works/pi-mcp` names the tools
+The example above reads only the local vault. To allow linked vaults, append
+`"--allow-linked"` to the `pi-wiki` argument list.
+
+`@earendil-works/pi-mcp` names the tools
 `mcp__pi_wiki__wiki_read_search` and `mcp__pi_wiki_write__wiki_write_commit`.
 
 ## Protocol
@@ -85,15 +94,8 @@ first call is checked. Treat the initialize path as untested, not supported.
 
 ## Concurrency
 
-One writer per vault, by convention rather than by lock. Ingesting one vault
-from two places at once is not a workload this serves, so there is no lockfile
-and no run lease. The path stays optimistic.
-
-What still holds under a race: every published file lands through a temp file
-and a rename, and `commit()` re-checks the input hash and the run status first.
-What does not: two clients committing the same run can both pass the status
-check and both publish. If that ever becomes real, the fix belongs in
-`core/application/ingest-service.ts`, not in this layer.
+Use one writer per vault. A transaction preserves backups and replaces
+each file atomically. It does not lock the vault against another writer.
 
 ## Probes
 
