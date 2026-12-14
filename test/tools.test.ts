@@ -55,7 +55,7 @@ test("commands and tools register, and the ingest path works through the tool la
 
   const write = tools.get("wiki_stage_write");
   assert.ok(write);
-  await write.execute(
+  const source = await write.execute(
     "1",
     {
       kind: "source",
@@ -71,13 +71,16 @@ test("commands and tools register, and the ingest path works through the tool la
     toolContext(vault.root),
   );
 
+  assert.ok(source.content[0]?.text.includes(`id: ${sourceId}`));
+
   const allocated = await tools
     .get("wiki_allocate_id")
     ?.execute("2", { type: "concept" }, undefined, undefined, toolContext(vault.root));
   const noteId = /id: (kn-[0-9a-f-]{36})/.exec(allocated?.content[0]?.text ?? "")?.[1];
   assert.ok(noteId, allocated?.content[0]?.text);
 
-  await write.execute(
+  assert.match(allocated?.content[0]?.text ?? "", /target: decided when you write/);
+  const note = await write.execute(
     "3",
     {
       kind: "knowledge",
@@ -95,6 +98,17 @@ test("commands and tools register, and the ingest path works through the tool la
     undefined,
     toolContext(vault.root),
   );
+
+  assert.ok(note.content[0]?.text.includes(`id: ${noteId}`));
+  for (const [params, path] of [
+    [{ kind: "map", target: "AI", content: "# AI" }, "maps/AI.md"],
+    [{ kind: "index", content: "# Topics" }, "index.md"],
+  ] as const) {
+    assert.equal(
+      (await write.execute("nav", params, undefined, undefined, toolContext(vault.root))).content[0]?.text,
+      `staged create ${path}\nstaged_path: changes/${path}`,
+    );
+  }
 
   const list = await tools
     .get("wiki_stage_list")

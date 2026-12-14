@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { loadConfig } from "../core/bootstrap/config.ts";
+import { createServices } from "../core/bootstrap/create-services.ts";
+import { resolveLibraries } from "../core/bootstrap/libraries.ts";
+
+async function scratch(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "pi-wiki-config-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, ".wiki"));
+  return root;
+}
+
+test("only an absent config gets defaults, an unreadable file fails", async (t) => {
+  const root = await scratch(t);
+  assert.equal((await loadConfig(root)).ingest.max_attempts, 2);
+  await mkdir(join(root, ".wiki/config.yaml"));
+  await assert.rejects(loadConfig(root), /config\.yaml.*EISDIR/);
+});
+
+test("invalid configuration stops writes before creating the index", async (t) => {
+  const root = await scratch(t);
+  const file = join(root, ".wiki/config.yaml");
+  const cases: [string, RegExp][] = [
+    ["ingest: [", /YAML/],
+    ["[]", /config must be object/],
+    ["ingest: null", /ingest must be object/],
+    ["retrieval: { retrievers: [] }", /retrieval.retrievers must be object/],
+    ["ingest: { max_attempts: false }", /ingest.max_attempts.*integer/],
+    ["retrieval: { retrievers: { wiki: { enabled: 1 } } }", /wiki.enabled.*boolean/],
+    ["schema: { version: 42 }", /schema version 42/],
+    ["vault: { root: elsewhere }", /vault.root/],
+    ["paths: { transactions: ../other }", /paths.transactions/],
+    ["paths: { staging: wiki/drafts }", /paths.staging/],
+    ["paths: { transactions: sources/history }", /paths.transactions/],
+    ["paths: { transactions: .wiki/staging/history }", /paths.transactions/],
+    ["index: { database: .wiki/config.yaml }", /index.database/],
+    ...["inbox", "sources", "wiki", "maps"].map((key): [string, RegExp] =>
+      [`paths: { ${key}: elsewhere }`, new RegExp(`paths\\.${key}`)]),
+  ];
+  for (const [yaml, diagnostic] of cases) {
+    await writeFile(file, yaml);
+    await assert.rejects(async () => (await createServices({ root })).close(), (error) => {
+      assert.ok(error instanceof Error && error.message.includes(file));
+      assert.match(error.message, diagnostic);
+      return true;
+    }, yaml);
+    assert.equal(existsSync(join(root, ".wiki/index.db")), false);
+  }
+});
+
+test("partial configs can relocate staging, transactions and the index", async (t) => {
+  const root = await scratch(t);
+  await writeFile(join(root, ".wiki/config.yaml"), [
+    "paths: { staging: .wiki/drafts, transactions: .wiki/history }",
+    "index: { database: .wiki/search.db }",
+    "retrieval: { retrievers: { wiki: { top_k: 3 }, experimental: { enabled: false } } }",
+  ].join("\n"));
+  await mkdir(join(root, "inbox"));
+  await writeFile(join(root, "inbox/sample.txt"), "sample");
+  const services = await createServices({ root });
+  t.after(() => services.close());
+  const run = await services.ingestService.prepareNext();
+  assert.equal(run.kind, "prepared");
+  assert.ok(existsSync(join(root, ".wiki/drafts", `ingest-${run.run_id}`, "state.json")));
+  assert.equal(services.journal.backupDir(run.run_id), join(root, ".wiki/history", run.run_id, "backups"));
+  await services.indexService.rebuild();
+  assert.ok(existsSync(join(root, ".wiki/search.db")));
+  assert.equal(services.config.retrieval.retrievers.experimental?.enabled, false);
+  assert.equal(services.config.retrieval.retrievers.wiki?.top_k, 3);
+  assert.equal(services.config.retrieval.retrievers.bm25?.top_k, 20);
+});
+
+test("federation skips broken local and linked configs and keeps healthy libraries", async (t) => {
+  const root = await scratch(t);
+  const bad = await scratch(t);
+  const good = await scratch(t);
+  for (const dir of [root, bad, good]) await mkdir(join(dir, "wiki"));
+  await writeFile(join(root, ".wiki/config.yaml"), "ingest: [");
+  await writeFile(join(bad, ".wiki/config.yaml"), "schema: { version: nope }");
+  await writeFile(join(good, ".wiki/config.yaml"), "schema: { version: 1 }");
+  await mkdir(join(root, ".pi"));
+  await writeFile(join(root, ".pi/pi-wiki.json"), JSON.stringify({ libraries: [{ path: bad }, { path: good }] }));
+  const set = await resolveLibraries(root, { configDirName: ".pi", trusted: true });
+  assert.equal(set.local, null);
+  assert.deepEqual(set.linked.map((library) => library.root), [good]);
+  assert.deepEqual(set.issues.map(({ code, root }) => [code, root]), [
+    ["CONFIG_INVALID", root],
+    ["CONFIG_INVALID", bad],
+  ]);
+  for (const issue of set.issues) assert.ok(issue.message.includes(join(issue.root, ".wiki/config.yaml")));
+});

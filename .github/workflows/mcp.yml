@@ -1,0 +1,22 @@
+name: MCP production install
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --omit=dev
+      - name: List tools on both stdio servers
+        shell: bash
+        run: |
+          for mode in read write; do
+            echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' |
+              node "mcp/serve-$mode.ts" |
+              jq -e --arg prefix "wiki_${mode}_" '.id == 1 and any(.result.tools[]; .name | startswith($prefix))'
+          done
