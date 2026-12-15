@@ -3,8 +3,8 @@
  * Decision probe: can a linked vault's `.wiki/index.db` be queried read-only
  * without creating, modifying or locking anything in that vault?
  *
- * This settles the FTS arm of a federated query. It is throwaway: the real
- * adapter (`QmdStore.openExisting`) mirrors what this proves.
+ * Historical SQLite probe. For the SDK adapter and its cache exception,
+ * run probe-mcp-readonly.ts.
  *
  *   node scripts/lab/probe-readonly-sqlite.ts
  *
@@ -55,7 +55,7 @@ function treeHash(path: string): string {
   return hash.digest("hex");
 }
 
-// 1. rollback-journal database, the sqlite default QmdStore produces.
+// 1. rollback-journal database, the legacy adapter default.
 const plain = join(root, "plain.db");
 seed(plain, "delete");
 const plainHash = treeHash(plain);

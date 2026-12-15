@@ -3,14 +3,8 @@
  * Decision probe: can the read capability touch a vault it does not own, and
  * can a write tool reach past the project it was started for?
  *
- * It builds two real vaults, links the second into the first through
- * `.pi/pi-wiki.json`, then hashes every file in the linked vault before and
- * after a federated query and after every write tool has been called. The
- * index, its `-wal` and `-shm` sidecars are part of the hash, because a reader
- * that opens them read-write would show up there and nowhere else.
- *
- * Throwaway: the real guarantee is that `mcp/federation.ts` imports nothing
- * that can write. This settles the claim on the wire.
+ * Read access permits SQLite cache and journal activity. Write tools must
+ * leave the entire linked vault unchanged, including the index.
  *
  *   node scripts/lab/probe-mcp-readonly.ts
  *
@@ -35,7 +29,7 @@ function check(ok: boolean, message: string): void {
 }
 
 /** Every file under `root`: relative path, size and content. Includes `.wiki/*.db*`. */
-async function treeHash(root: string): Promise<{ hash: string; files: string[] }> {
+async function treeHash(root: string, protectedOnly = false): Promise<{ hash: string; files: string[] }> {
   const files: string[] = [];
   async function walk(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -45,6 +39,11 @@ async function treeHash(root: string): Promise<{ hash: string; files: string[] }
     }
   }
   await walk(root);
+  if (protectedOnly) {
+    for (const file of files.slice()) {
+      if (/^\.wiki\/index\.db(?:-(?:wal|shm|journal))?$/.test(file)) files.splice(files.indexOf(file), 1);
+    }
+  }
   files.sort();
   const hash = createHash("sha256");
   for (const file of files) {
@@ -102,6 +101,7 @@ await writeFile(
 );
 
 const before = await treeHash(linked);
+const protectedBefore = await treeHash(linked, true);
 const sidecarsBefore = before.files.filter((f) => f.includes("index.db"));
 check(sidecarsBefore.length > 0, `linked index sidecars present: ${sidecarsBefore.join(", ")}`);
 
@@ -120,11 +120,7 @@ check(
 );
 
 const afterRead = await treeHash(linked);
-check(afterRead.hash === before.hash, "linked vault byte-identical after a read");
-check(
-  afterRead.files.length === before.files.length,
-  `no files created in the linked vault (${before.files.length} before, ${afterRead.files.length} after)`,
-);
+check((await treeHash(linked, true)).hash === protectedBefore.hash, "only the linked SQLite index may change after a read");
 
 // --------------------------------------------------------------- write path
 // The write capability is built for `project` only. Every tool is called with
@@ -160,9 +156,9 @@ for (const tool of tools) {
   }
 }
 const afterWrites = await treeHash(linked);
-check(afterWrites.hash === before.hash, "linked vault byte-identical after every write tool ran");
+check(afterWrites.hash === afterRead.hash, "linked vault byte-identical after every write tool ran");
 check(
-  afterWrites.files.length === before.files.length,
+  afterWrites.files.length === afterRead.files.length,
   "no files created in the linked vault by the write tools",
 );
 

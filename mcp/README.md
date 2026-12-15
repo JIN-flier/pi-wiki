@@ -22,7 +22,9 @@ including edits to that file. Without it, the server skips links and reports
 
 The Pi extension uses Pi's project trust for `/wiki-query`. It follows links
 only in trusted projects. The MCP process needs its own flag even when Pi
-starts it. Both paths open linked indexes read-only.
+starts it. Both paths may update SQLite cache and journal files in the linked
+index. Neither can edit linked content or rebuild a linked index. Remote
+embedding also requires [host authorization](../RETRIEVAL.md).
 
 | Tool | Reads |
 | --- | --- |

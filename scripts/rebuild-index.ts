@@ -12,6 +12,7 @@ const services = await createServices({ root: process.argv[2] });
 try {
   const status = await services.indexService.rebuild();
   console.log(`rebuilt index: ${status.documents} documents at ${status.rebuiltAt}`);
+  if (status.vectorError) console.warn("Vector unavailable:", status.vectorError);
 } finally {
   services.close();
 }

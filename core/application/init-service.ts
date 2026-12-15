@@ -14,11 +14,12 @@ import { isInitialisedVault } from "../domain/vault-layout.ts";
 /**
  * Runtime state the vault derives for itself. A template copied from a working
  * tree may carry these; they are never template content and never copied.
- * The names mirror the adapters: `QmdStore` (config index.database),
+ * The names mirror the adapters: QMD (config index.database),
  * `ManifestJson`, `IngestLedgerJson`, and config `paths.staging`/`paths.transactions`.
  */
 export const DERIVED_VAULT_PATHS: readonly string[] = [
   ".wiki/index.db",
+  ".wiki/previous-index",
   ".wiki/manifest.json",
   ".wiki/ingest-ledger.json",
   ".wiki/staging",

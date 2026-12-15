@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { queryTerms } from "../core/adapters/retrieval/text-analyzer.ts";
 import { RrfFusion } from "../core/adapters/retrieval/rrf-fusion.ts";
 import { knowledgePath, newKnowledgeId, newSourceId, sourceDocPath } from "../core/domain/identity.ts";
 import type { RetrievalHit } from "../core/domain/retrieval.ts";
@@ -103,17 +104,16 @@ test("disabling a retriever still answers from the other one", async (t) => {
   await vault.services.indexService.sync();
 
   const { QmdRetriever } = await import("../core/adapters/qmd/qmd-retriever.ts");
-  const { QmdStore } = await import("../core/adapters/qmd/qmd-indexer.ts");
   const { ContextBuilder } = await import("../core/application/context-builder.ts");
   const { QueryService } = await import("../core/application/query-service.ts");
   const { RetrievalService } = await import("../core/application/retrieval-service.ts");
   const { VaultEntityResolver } = await import("../core/adapters/markdown/vault-entity-resolver.ts");
-  const store = QmdStore.create(join(vault.root, ".wiki/index.db"));
+  const dbPath = join(vault.root, ".wiki/index.db");
   const query = new QueryService(
     new RetrievalService(
       [
         {
-          retriever: new QmdRetriever(store, vault.services.vault, 10),
+          retriever: new QmdRetriever(dbPath, vault.services.vault, vault.root, 10),
           topK: 10,
           enabled: true,
         },
@@ -127,7 +127,6 @@ test("disabling a retriever still answers from the other one", async (t) => {
   const result = await query.query("Neural Relational Inference", { topK: 5 });
   assert.deepEqual(result.failures, []);
   assert.ok(result.hits.some((hit) => hit.id === sourceId));
-  store.close();
 });
 
 test("a new retriever plugs in without touching the query service", async (t) => {
@@ -225,3 +224,37 @@ function fakeRetriever(name: string, ids: string[]) {
     },
   };
 }
+
+test("query terms preserve mixed identifiers, adjacent Han pairs and single-character questions", () => {
+  const terms = queryTerms("如何用BM25检索中文文档？BGE-M3 foo_bar BM25");
+  for (const term of ["bm25", "检索", "中文", "文档", "bge-m3", "foo_bar"]) assert.ok(terms.includes(term), term);
+  assert.equal(terms.filter(term => term === "bm25").length, 1);
+  assert.deepEqual(queryTerms("图？"), ["图"]);
+  assert.deepEqual(queryTerms('how OR "the" -'), []);
+  assert.ok(queryTerms("学习率预热有什么作用").includes("预热"));
+});
+
+test("Chinese words rank by coverage, with current Markdown as the only snippet source", async (t) => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const path = knowledgePath("concept", conceptId);
+  const note = knowledgeMarkdown({
+    id: conceptId, type: "concept", title: "粒子轨迹", sourceRefs: [],
+    summary: "图神经网络可以预测粒子运动轨迹", body: "预测来自图上的消息传递。",
+  });
+  const other = knowledgeMarkdown({
+    id: methodId, type: "method", title: "天气预测", sourceRefs: [],
+    summary: "预测明天的天气", body: "预测降水概率。",
+  });
+  await seed(vault.root, [{ path, content: note }, { path: knowledgePath("method", methodId), content: other }]);
+  const { indexService, queryService } = vault.services;
+  await indexService.sync();
+  const result = await queryService.query("如何用图神经网络预测轨迹？");
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.hits[0]?.id, conceptId);
+  assert.deepEqual(result.hits[0]?.retrievedBy, ["bm25", "wiki"]);
+  assert.equal(result.hits[0]?.snippet, "图神经网络可以预测粒子运动轨迹");
+  assert.match(result.context.text, /预测来自图上的消息传递/);
+  await seed(vault.root, [{ path, content: note.replace("图神经网络", "物理模型") }]);
+  assert.deepEqual((await queryService.query("神经网络")).hits, [], "obsolete content is not exposed before sync");
+});

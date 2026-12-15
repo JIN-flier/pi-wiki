@@ -293,7 +293,7 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
           : await services.indexService.sync();
       return {
         content: [
-          { type: "text", text: `index ${params.action ?? "sync"}: ${status.documents} documents` },
+          { type: "text", text: `index ${params.action ?? "sync"}: ${status.documents} documents${status.vectorError ? " (vector unavailable: " + status.vectorError + ")" : ""}` },
         ],
         details: { status },
       };

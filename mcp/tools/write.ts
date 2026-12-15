@@ -250,7 +250,7 @@ export function writeTools(project: string, getServices: () => Promise<WikiServi
           args.action === "rebuild"
             ? await services.indexService.rebuild()
             : await services.indexService.sync();
-        return { text: `index ${args.action ?? "sync"}: ${status.documents} documents` };
+        return { text: `index ${args.action ?? "sync"}: ${status.documents} documents${status.vectorError ? " (vector unavailable: " + status.vectorError + ")" : ""}` };
       },
     }),
   ];

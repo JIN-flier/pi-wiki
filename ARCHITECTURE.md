@@ -33,7 +33,7 @@ core/application/               init, ingest, lint, index, query, context
 core/domain/                    ids, paths, entities, retrieval contracts
 core/ports/                     vault, workspace, manifest, journal, retriever, fusion, indexer
 core/adapters/                  Markdown vault, staging, JSON manifest and journal,
-                                SQLite FTS5 index, BM25 and wiki retrievers, RRF
+                                QMD SQLite index, BM25, Wiki and vector retrievers, RRF
 core/bootstrap/                 config loading and dependency wiring
 resources/schemas/              authoritative source and knowledge schemas
 ```
@@ -47,6 +47,24 @@ describe retry and cleanup.
 Query runs enabled retrievers in parallel. Rank fusion uses the library,
 entity type and ID to identify a hit. The context builder reads the cited
 note from its library. Pi and MCP share the read-only query cache.
+
+The [QMD adapter](core/adapters/qmd/) uses the published SDK. It creates a
+temporary collection of Markdown chunks from published entities. Each path
+identifies a note, a digest of its indexed fields and a chunk offset. The
+writer checks the active chunk count before publishing a SQLite backup.
+Sync copies the previous database into the temporary directory to reuse
+unchanged embeddings. It still writes all projections and copies the database
+twice. Rebuild starts with a fresh database. The collection path is temporary,
+so run maintenance through pi-wiki. A generic QMD update would see an empty
+directory.
+
+The query analyzer uses ICU word boundaries. QMD spaces each CJK character
+in FTS5. Each quoted word becomes an adjacent character phrase. The BM25
+retriever scores up to 24 distinct terms by coverage, using SDK scores to
+break ties. Wiki uses the same terms. The optional vector retriever sends
+the original question. Both SDK retrievers check chunk paths against live
+published Markdown and collapse matches to entity IDs before fusion.
+[Configuration and recovery](RETRIEVAL.md) cover index compatibility and host trust.
 
 ## Verification
 
@@ -65,10 +83,6 @@ see the [verification snapshot at 39acc36](https://github.com/JIN-flier/pi-wiki/
 - `commands/wiki-ingest.md` and `commands/wiki-query.md` are TypeScript modules
   (`commands/*.ts`) registered in `index.ts`. Prompt templates cannot call Core, and
   §10.1 requires `index.ts` to register the commands.
-- The `qmd` provider is implemented as SQLite FTS5 with `bm25()`, the same ranking
-  substrate, through `node:sqlite`. No external CLI, server, or network dependency;
-  the `Indexer`/`Retriever` ports are unchanged, so a different engine plugs in
-  without touching `QueryService`.
 - `tools/` holds `wiki-lint.ts` plus `wiki-staging.ts` for the ingest-facing tools,
   rather than one file per tool.
 - Identity also owns path conventions, so the vault, staging and lint cannot drift.
