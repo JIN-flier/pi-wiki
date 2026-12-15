@@ -80,7 +80,7 @@ Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 - **Deterministic gate.** `wiki_lint` runs no model, writes nothing, and reports
   `code`, `file`, `field`, `message`, `suggestion`. Commit refuses on any error.
 - **Bounded retrieval.** The wiki retriever caps depth and node count; RRF merges
-  ranks so BM25 and graph scores never need a shared scale.
+  ranks from BM25, Wiki and optional [multilingual vectors](RETRIEVAL.md).
 
 ## Configuration
 
@@ -97,8 +97,8 @@ The caller's `top_k` or `--top-k` overrides `retrieval.fused_top_k`.
 
 ### Answering from other vaults
 
-`.pi/pi-wiki.json` in a project lists vaults this project may read but never
-write:
+`.pi/pi-wiki.json` lists libraries the project may search. Only their owners
+can publish content or maintain their indexes.
 
 ```json
 { "libraries": [{ "path": "../notes", "label": "notes" }] }
@@ -109,10 +109,10 @@ write:
   (`[[notes:kn-...]]`); it defaults to the folder name.
 - The project's own vault is included whenever it exists. With one library the
   prompt keeps the plain `[[kn-...]]` form.
-- A linked vault is opened read-only: `QmdStore.openExisting` refuses to create a
-  missing index, and `createQueryContainer` holds no manifest, journal, ledger,
-  staging, lint or ingest code. A linked vault without an index still answers
-  from Markdown and the command says so.
+- Search may change the QMD database and its SQLite journals or caches.
+  Search cannot create or rebuild an index, publish notes, or edit vault state
+  outside that database. Missing or incompatible indexes fall back to Wiki.
+  See [migration and model configuration](RETRIEVAL.md).
 - A missing path, a directory that is not a vault, an incompatible schema, a
   duplicate label and an untrusted project are each reported and skipped; the
   rest of the answer stands.
