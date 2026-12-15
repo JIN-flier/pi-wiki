@@ -4,15 +4,27 @@
  * publication; the skill calls `wiki_ingest_next` to advance the batch.
  */
 import { dirname, join } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+} from "@earendil-works/pi-coding-agent";
 import type { ServiceCache } from "../core/bootstrap/create-services.ts";
 import type { PreparedRun } from "../core/application/ingest-service.ts";
 
-const SKILL_PATH = join(dirname(import.meta.dirname), "..", "skills", "wiki-ingest", "SKILL.md");
+const SKILL_PATH = join(
+  dirname(import.meta.dirname),
+  "skills",
+  "wiki-ingest",
+  "SKILL.md",
+);
 
-export function registerIngestCommand(pi: ExtensionAPI, cache: ServiceCache): void {
+export function registerIngestCommand(
+  pi: ExtensionAPI,
+  cache: ServiceCache,
+): void {
   pi.registerCommand("wiki-ingest", {
-    description: "Ingest every new inbox document into the wiki (staging, lint, recoverable commit)",
+    description:
+      "Ingest every new inbox document into the wiki (staging, lint, recoverable commit)",
     handler: async (args, ctx) => handle(pi, cache, args, ctx),
   });
 }
@@ -25,7 +37,11 @@ async function handle(
 ): Promise<void> {
   // The path argument is gone. Say so instead of silently ingesting something else.
   if (args.trim()) {
-    notify(ctx, "/wiki-ingest takes no arguments; it works through every new inbox file in order", "warning");
+    notify(
+      ctx,
+      "/wiki-ingest takes no arguments; it works through every new inbox file in order",
+      "warning",
+    );
     return;
   }
   const services = await cache.get(ctx);
@@ -41,11 +57,21 @@ async function handle(
     return;
   }
 
-  notify(ctx, `Prepared ingest ${outcome.run_id} for ${outcome.input_original_name}`, "info");
-  await pi.sendUserMessage(kickoff(outcome, services.stagingRoot, services.config.schema.version));
+  notify(
+    ctx,
+    `Prepared ingest ${outcome.run_id} for ${outcome.input_original_name}`,
+    "info",
+  );
+  await pi.sendUserMessage(
+    kickoff(outcome, services.stagingRoot, services.config.schema.version),
+  );
 }
 
-function kickoff(run: PreparedRun, stagingRoot: string, schemaVersion: number): string {
+function kickoff(
+  run: PreparedRun,
+  stagingRoot: string,
+  schemaVersion: number,
+): string {
   return [
     `Ingest prepared by Core. Follow the wiki-ingest skill now.`,
     ``,
@@ -75,6 +101,10 @@ function kickoff(run: PreparedRun, stagingRoot: string, schemaVersion: number): 
   ].join("\n");
 }
 
-export function notify(ctx: ExtensionCommandContext, message: string, level: "info" | "warning" | "error"): void {
+export function notify(
+  ctx: ExtensionCommandContext,
+  message: string,
+  level: "info" | "warning" | "error",
+): void {
   if (ctx.hasUI) ctx.ui.notify(message, level);
 }
