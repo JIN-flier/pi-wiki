@@ -1,12 +1,10 @@
-/**
- * JSON transaction journal adapter.
- *
- * Layout: `.wiki/transactions/<run-id>/journal.json` plus `backups/` holding the
- * pre-commit copy of every file the run replaces.
- */
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import type { CommitJournal, TransactionStore } from "../../ports/transaction-store.ts";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { isSafeRelativePath, isSourceId, stemBelongsToId } from "../../domain/identity.ts";
+import type { CommitJournal, JournalError, JournalFile, TransactionStore } from "../../ports/transaction-store.ts";
+import { writeJsonAtomic } from "../atomic-json.ts";
+
+const digest = /^[a-f0-9]{64}$/;
 
 export class JsonTransactionJournal implements TransactionStore {
   private readonly dir: string;
@@ -16,55 +14,86 @@ export class JsonTransactionJournal implements TransactionStore {
   }
 
   backupDir(runId: string): string {
-    return join(this.dir, runId, "backups");
+    return join(this.runDir(runId), "backups");
   }
 
   runDir(runId: string): string {
+    if (!isSafeRelativePath(runId) || runId.includes("/")) throw new Error(`invalid transaction id: ${runId}`);
     return join(this.dir, runId);
   }
 
   async begin(journal: CommitJournal): Promise<void> {
-    await mkdir(this.backupDir(journal.run_id), { recursive: true });
+    await mkdir(this.dir, { recursive: true });
+    await mkdir(this.runDir(journal.run_id));
     await this.save(journal);
   }
 
   async save(journal: CommitJournal): Promise<void> {
-    const file = this.fileFor(journal.run_id);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, `${JSON.stringify(journal, null, 2)}\n`, "utf8");
+    await writeJsonAtomic(join(this.runDir(journal.run_id), "journal.json"), journal);
   }
 
   async read(runId: string): Promise<CommitJournal | null> {
+    const dir = this.runDir(runId);
     try {
-      return JSON.parse(await readFile(this.fileFor(runId), "utf8")) as CommitJournal;
-    } catch {
-      return null;
+      await stat(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
     }
+    const file = join(dir, "journal.json");
+    const journal: CommitJournal = JSON.parse(await readFile(file, "utf8"));
+    const validFile = (entry: JournalFile, target: string) =>
+      typeof target === "string" && isSafeRelativePath(target) &&
+      (entry.before_sha256 == null || digest.test(entry.before_sha256)) &&
+      (!entry.backup_path || entry.backup_path === join(this.backupDir(runId), target));
+    if (
+      journal?.run_id !== runId || typeof journal.created_at !== "string" ||
+      !["committing", "rolling_back", "index_pending", "committed", "rolled_back"].includes(journal.status) ||
+      !digest.test(journal.input_sha256) || typeof journal.input_path !== "string" ||
+      typeof journal.source_id !== "string" || !isSourceId(journal.source_id) ||
+      !Array.isArray(journal.steps) || !journal.steps.every(step =>
+        validFile(step, step.target) && typeof step.staged_path === "string" &&
+        (step.action === "create" || step.action === "update") &&
+        (step.sha256 === undefined || digest.test(step.sha256))) ||
+      !Array.isArray(journal.originals) || journal.originals.length !== 1 || !journal.originals.every(original =>
+        validFile(original, original.to) && original.from === journal.input_path)
+    ) throw new Error(`Invalid transaction journal: ${file}`);
+    const sources = journal.steps.filter(step => step.target.startsWith("sources/"));
+    const source = sources[0]?.target;
+    const original = journal.originals[0]!.to;
+    if (!source || sources.length !== 1 || !stemBelongsToId(basename(source, ".md"), journal.source_id, "src") ||
+        dirname(original) !== dirname(source) || basename(original) !== basename(journal.input_path) || original === source) {
+      throw new Error(`Inconsistent source or original in ${file}`);
+    }
+    return journal;
   }
 
-  async list(): Promise<CommitJournal[]> {
+  async list(): Promise<Array<CommitJournal | JournalError>> {
     let entries;
     try {
       entries = await readdir(this.dir, { withFileTypes: true });
-    } catch {
-      return [];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
     }
     const journals: CommitJournal[] = [];
+    const errors: JournalError[] = [];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const journal = await this.read(entry.name);
-      if (journal) journals.push(journal);
+      try {
+        const journal = await this.read(entry.name);
+        if (journal) journals.push(journal);
+      } catch (error) {
+        errors.push({ run_id: entry.name, error: String(error) });
+      }
     }
-    return journals.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    journals.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return [...journals, ...errors];
   }
 
   async retire(runId: string): Promise<void> {
     const journal = await this.read(runId);
-    if (!journal || journal.status === "committing") return;
+    if (journal?.status !== "committed" && journal?.status !== "rolled_back") return;
     await rm(this.runDir(runId), { recursive: true, force: true });
-  }
-
-  private fileFor(runId: string): string {
-    return join(this.dir, runId, "journal.json");
   }
 }

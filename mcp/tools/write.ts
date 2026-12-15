@@ -77,13 +77,13 @@ export function writeTools(project: string, getServices: () => Promise<WikiServi
     defineTool({
       name: "wiki_write_stage_write",
       description:
-        "Write one candidate Markdown file into the active ingest staging area. Core resolves the target path and allocates stable ids. Use kind source for the source note, knowledge for each extracted note (type concept|method|topic|question), map for a MOC, index for index.md. Rewriting an existing candidate: pass the id returned earlier.",
+        "Stage complete Markdown. The run supplies the source ID. For knowledge, pass the allocated or published ID and the note type. Pass target for a map. The index uses index.md. The first staged write sets the path.",
       mutates: true,
       input: Type.Object({
         kind: Type.String({ description: "source, knowledge, map or index" }),
         action: Type.Optional(Type.String({ description: "create (default) or update" })),
         id: Type.Optional(
-          Type.String({ description: "Published id for updates, or the id an earlier write returned" }),
+          Type.String({ description: "Allocated or published knowledge ID. A source ID must match the run." }),
         ),
         type: Type.Optional(Type.String({ description: "Knowledge type: concept, method, topic, question" })),
         target: Type.Optional(Type.String({ description: "Map name or explicit target for map candidates" })),
@@ -132,7 +132,7 @@ export function writeTools(project: string, getServices: () => Promise<WikiServi
     defineTool({
       name: "wiki_write_allocate_id",
       description:
-        "Allocate a stable knowledge id and target path before writing the note, so other notes can link to it. Pass the returned id as `id` to wiki_write_stage_write.",
+        "Allocate a stable knowledge ID. A slug gives a path preview. Pass the returned id as `id` to wiki_write_stage_write.",
       mutates: true,
       input: Type.Object({
         type: Type.String({ description: "Knowledge type: concept, method, topic, question" }),
@@ -226,7 +226,7 @@ export function writeTools(project: string, getServices: () => Promise<WikiServi
     defineTool({
       name: "wiki_write_abandon",
       description:
-        "Discard an ingest run that will not be committed: removes its staging directory and journal. The inbox input stays where it is.",
+        "Discard unpublished staging. The inbox input and retained audit records stay in place. Recover pending transactions first.",
       mutates: true,
       input: Type.Object({ run_id: Type.Optional(Type.String()) }),
       async run(args) {

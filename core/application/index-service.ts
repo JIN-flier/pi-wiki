@@ -1,9 +1,6 @@
-/**
- * Search index lifecycle. Markdown stays authoritative: every call re-reads the
- * vault, so the index can never hold a document the vault does not.
- */
+/** Rebuild or sync the search index from the current published Markdown. */
 import type { Indexer, IndexStatus } from "../ports/indexer.ts";
-import type { VaultRepository } from "../ports/vault-repository.ts";
+import type { VaultReader } from "../ports/vault-repository.ts";
 import type { IndexDocument } from "../ports/indexer.ts";
 
 /** Long body truncated for the index; summaries and full notes stay readable from files. */
@@ -11,9 +8,9 @@ const MAX_BODY = 8000;
 
 export class IndexService {
   private readonly indexer: Indexer;
-  private readonly vault: VaultRepository;
+  private readonly vault: VaultReader;
 
-  constructor(indexer: Indexer, vault: VaultRepository) {
+  constructor(indexer: Indexer, vault: VaultReader) {
     this.indexer = indexer;
     this.vault = vault;
   }

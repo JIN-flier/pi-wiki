@@ -37,15 +37,21 @@ export interface VaultSnapshot {
 
 export interface VaultChange {
   target: string;
-  content: string;
+  content: string | { sourcePath: string };
 }
 
 export interface PublishOptions {
   /** Directory receiving a copy of every file about to be replaced. */
   backupDir?: string;
+  beforeSha256?: string | null;
+  sha256?: string;
 }
 
-export interface VaultRepository {
+export interface VaultReader {
+  snapshot(): Promise<Pick<VaultSnapshot, "sources" | "knowledge">>;
+}
+
+export interface VaultRepository extends VaultReader {
   readonly root: string;
   /** Absolute path for a vault-relative path. Throws on unsafe input. */
   absolute(relPath: string): string;
@@ -57,6 +63,6 @@ export interface VaultRepository {
   listInbox(): Promise<string[]>;
   publish(changes: VaultChange[], options?: PublishOptions): Promise<void>;
   /** Copy a file from disk (an original document) to a vault-relative target. */
-  copyIntoVault(sourcePath: string, target: string): Promise<void>;
+  copyIntoVault(sourcePath: string, target: string, options?: PublishOptions): Promise<void>;
   remove(relPath: string): Promise<void>;
 }

@@ -6,23 +6,29 @@
  * the next run instead of guessed at.
  */
 
-export interface JournalStep {
+/** Old journals lack the byte digests. Null means the target did not exist. */
+export interface JournalFile {
+  before_sha256?: string | null;
+  backup_path?: string;
+  applied?: boolean;
+}
+
+export interface JournalStep extends JournalFile {
+  sha256?: string;
   target: string;
   /** Absolute path of the candidate that becomes `target`. */
   staged_path: string;
   action: "create" | "update";
-  /** Absolute path of the pre-commit copy of `target`, when it existed. */
-  backup_path?: string;
 }
 
-export interface JournalOriginal {
+export interface JournalOriginal extends JournalFile {
   /** Absolute path of the input document. */
   from: string;
   /** Vault-relative destination. */
   to: string;
 }
 
-export type JournalStatus = "committing" | "committed" | "rolled_back";
+export type JournalStatus = "committing" | "rolling_back" | "index_pending" | "committed" | "rolled_back";
 
 export interface CommitJournal {
   run_id: string;
@@ -36,11 +42,20 @@ export interface CommitJournal {
   source_id: string;
 }
 
+export interface JournalError {
+  run_id: string;
+  error: string;
+}
+
 export interface TransactionStore {
+  backupDir(runId: string): string;
   begin(journal: CommitJournal): Promise<void>;
   save(journal: CommitJournal): Promise<void>;
   read(runId: string): Promise<CommitJournal | null>;
-  list(): Promise<CommitJournal[]>;
-  /** Keep the journal file for auditing but stop treating it as pending. */
+  list(): Promise<Array<CommitJournal | JournalError>>;
+  /**
+   * Delete the journal and backups only for a committed or rolled-back run.
+   * The ingest service skips this when keep_transactions retains them for audit.
+   */
   retire(runId: string): Promise<void>;
 }

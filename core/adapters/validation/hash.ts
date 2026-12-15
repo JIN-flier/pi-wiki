@@ -3,11 +3,11 @@
  * rest on this one function.
  */
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 
 export async function sha256File(path: string): Promise<string> {
   const hash = createHash("sha256");
-  hash.update(await readFile(path));
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -26,3 +26,12 @@ export function sha256Document(doc: { frontmatter: Record<string, unknown>; body
   return sha256Text(JSON.stringify([sorted, doc.body]));
 }
 
+/** Missing and unreadable files require different recovery decisions. */
+export async function fileDigest(path: string): Promise<string | null> {
+  try {
+    return await sha256File(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}

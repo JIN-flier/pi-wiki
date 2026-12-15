@@ -1,15 +1,26 @@
-/**
- * Ingest ledger adapter: `.wiki/ingest-ledger.json`.
- *
- * The file is a failure counter, not a source of truth. It is written through a
- * temporary file and a rename, so a crash mid-write leaves the previous file
- * intact; a missing or unparsable file reads as "no failures yet".
- */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { writeJsonAtomic } from "../atomic-json.ts";
 import type { IngestLedger, IngestLedgerData, LedgerEntry } from "../../ports/ingest-ledger.ts";
 
 const VERSION = 1;
+const ledgerSchema = Type.Object({
+  version: Type.Literal(VERSION),
+  updated_at: Type.String(),
+  entries: Type.Record(
+    Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    Type.Object({
+      file: Type.String(),
+      attempts: Type.Integer({ minimum: 1 }),
+      status: Type.Union([Type.Literal("failed"), Type.Literal("quarantined")]),
+      last_error: Type.Optional(Type.String()),
+      updated_at: Type.String(),
+    }),
+    { additionalProperties: false },
+  ),
+});
 
 export class IngestLedgerJson implements IngestLedger {
   private readonly file: string;
@@ -20,14 +31,14 @@ export class IngestLedgerJson implements IngestLedger {
 
   async load(): Promise<IngestLedgerData> {
     try {
-      const parsed = JSON.parse(await readFile(this.file, "utf8")) as IngestLedgerData;
-      return {
-        version: VERSION,
-        updated_at: typeof parsed.updated_at === "string" ? parsed.updated_at : "",
-        entries: parsed.entries && typeof parsed.entries === "object" ? parsed.entries : {},
-      };
-    } catch {
-      return { version: VERSION, updated_at: "", entries: {} };
+      const parsed: unknown = JSON.parse(await readFile(this.file, "utf8"));
+      if (!Value.Check(ledgerSchema, parsed)) throw new Error("invalid ledger format");
+      return parsed;
+    } catch (cause) {
+      if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+        return { version: VERSION, updated_at: "", entries: {} };
+      }
+      throw new Error(`Cannot load ${this.file}. Repair or restore the ledger before retrying.`, { cause });
     }
   }
 
@@ -60,13 +71,6 @@ export class IngestLedgerJson implements IngestLedger {
   }
 
   private async save(data: IngestLedgerData): Promise<void> {
-    await mkdir(dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    await writeFile(
-      temp,
-      `${JSON.stringify({ ...data, version: VERSION, updated_at: new Date().toISOString() }, null, 2)}\n`,
-      "utf8",
-    );
-    await rename(temp, this.file);
+    await writeJsonAtomic(this.file, { ...data, updated_at: new Date().toISOString() });
   }
 }

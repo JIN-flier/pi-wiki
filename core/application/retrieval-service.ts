@@ -23,6 +23,7 @@ export interface RetrieverFailure {
 }
 
 export interface RetrievalResult {
+  status: "ok" | "degraded" | "failed";
   hits: RetrievalHit[];
   failures: RetrieverFailure[];
 }
@@ -54,17 +55,14 @@ export class RetrievalService {
 
     const failures: RetrieverFailure[] = [];
     const settled = await Promise.allSettled(
-      enabled.map(async (registration) => ({
-        name: registration.retriever.name,
-        hits: await registration.retriever.search(question, { topK: registration.topK }),
-      })),
+      enabled.map(async ({ retriever, topK }) => retriever.search(question, { topK })),
     );
 
     const resultSets: RetrievalHit[][] = [];
     settled.forEach((outcome, index) => {
       const name = enabled[index]?.retriever.name ?? "unknown";
       if (outcome.status === "fulfilled") {
-        resultSets.push(outcome.value.hits);
+        resultSets.push(outcome.value);
         return;
       }
       failures.push({ retriever: name, message: messageOf(outcome.reason) });
@@ -73,10 +71,12 @@ export class RetrievalService {
       }
     });
 
+    if (resultSets.length === 0) return { status: "failed", hits: [], failures };
+
     const hits = this.fusion.fuse(resultSets, {
       topK: options.topK ?? this.options.fusedTopK ?? 10,
     });
-    return { hits, failures };
+    return { status: failures.length > 0 ? "degraded" : "ok", hits, failures };
   }
 }
 

@@ -4,8 +4,9 @@
  * The file is a registry, not a source of truth: `rebuild` reconstructs it from
  * the published Markdown, so a lost or stale manifest is recoverable.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { writeJsonAtomic } from "../atomic-json.ts";
 import type { ManifestData, ManifestEntry, ManifestRepository } from "../../ports/manifest-repository.ts";
 import type { VaultSnapshot } from "../../ports/vault-repository.ts";
 
@@ -33,8 +34,7 @@ export class ManifestJson implements ManifestRepository {
   }
 
   async save(data: ManifestData): Promise<void> {
-    await mkdir(dirname(this.file), { recursive: true });
-    await writeFile(this.file, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+    await writeJsonAtomic(this.file, data);
   }
 
   async findBySha(sha256: string): Promise<ManifestEntry | undefined> {

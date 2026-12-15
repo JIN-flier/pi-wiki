@@ -6,6 +6,9 @@
  */
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { writeJsonAtomic } from "../atomic-json.ts";
 import { isSafeRelativePath } from "../../domain/identity.ts";
 import type {
   CandidateInput,
@@ -17,6 +20,29 @@ import type {
 export const CHANGE_MANIFEST_FILE = "change-manifest.json";
 export const STATE_FILE = "state.json";
 export const CHANGES_DIR = "changes";
+
+const manifestSchema = Type.Object({
+  run_id: Type.String(),
+  changes: Type.Array(Type.Object({
+    target: Type.String(),
+    action: Type.Union([Type.Literal("create"), Type.Literal("update")]),
+    kind: Type.Union([Type.Literal("source"), Type.Literal("knowledge"), Type.Literal("map"), Type.Literal("index")]),
+    staged_path: Type.String(),
+    id: Type.Optional(Type.String()),
+    base_sha256: Type.Optional(Type.String()),
+  })),
+});
+
+function validChange(change: StagedChange): boolean {
+  if (!isSafeRelativePath(change.target) || !change.target.endsWith(".md")) return false;
+  if (change.staged_path !== `${CHANGES_DIR}/${change.target}`) return false;
+  switch (change.kind) {
+    case "source": return change.target.startsWith("sources/");
+    case "knowledge": return change.target.startsWith("wiki/");
+    case "map": return change.target.startsWith("maps/");
+    case "index": return change.target === "index.md";
+  }
+}
 
 interface ChangeManifest {
   run_id: string;
@@ -68,8 +94,7 @@ export class StagingWorkspace implements IngestWorkspace {
   }
 
   async saveState(state: IngestState): Promise<void> {
-    await mkdir(this.runDir, { recursive: true });
-    await writeFile(join(this.runDir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    await writeJsonAtomic(join(this.runDir, STATE_FILE), state);
   }
 
   async listChanges(): Promise<StagedChange[]> {
@@ -91,20 +116,19 @@ export class StagingWorkspace implements IngestWorkspace {
   }
 
   async writeCandidate(input: CandidateInput): Promise<StagedChange> {
-    if (!isSafeRelativePath(input.target)) throw new Error(`unsafe staging target: ${input.target}`);
-    const stagedPath = `${CHANGES_DIR}/${input.target}`;
-    const absolute = join(this.runDir, stagedPath);
-    await mkdir(dirname(absolute), { recursive: true });
-    await writeFile(absolute, input.content, "utf8");
-
     const change: StagedChange = {
       target: input.target,
       action: input.action,
       kind: input.kind,
-      staged_path: stagedPath,
+      staged_path: `${CHANGES_DIR}/${input.target}`,
     };
     if (input.id) change.id = input.id;
+    if (!validChange(change)) throw new Error(`unsafe staging target: ${input.target}`);
     const existing = await this.readManifest();
+    const absolute = join(this.runDir, change.staged_path);
+    await mkdir(dirname(absolute), { recursive: true });
+    await writeFile(absolute, input.content, "utf8");
+
     const previous = existing.changes.find((entry) => entry.target === input.target);
     if (previous?.base_sha256) change.base_sha256 = previous.base_sha256;
     existing.changes = [...existing.changes.filter((entry) => entry.target !== input.target), change];
@@ -114,8 +138,8 @@ export class StagingWorkspace implements IngestWorkspace {
 
   async removeCandidate(stagedPath: string): Promise<void> {
     if (!isSafeRelativePath(stagedPath)) return;
-    await rm(join(this.runDir, stagedPath), { force: true });
     const manifest = await this.readManifest();
+    await rm(join(this.runDir, stagedPath), { force: true });
     manifest.changes = manifest.changes.filter((entry) => entry.staged_path !== stagedPath);
     await this.writeManifest(manifest);
   }
@@ -138,21 +162,20 @@ export class StagingWorkspace implements IngestWorkspace {
   }
 
   private async readManifest(): Promise<ChangeManifest> {
+    const file = join(this.runDir, CHANGE_MANIFEST_FILE);
+    let manifest: unknown;
     try {
-      return JSON.parse(
-        await readFile(join(this.runDir, CHANGE_MANIFEST_FILE), "utf8"),
-      ) as ChangeManifest;
-    } catch {
-      return { run_id: this.runId, changes: [] };
+      manifest = JSON.parse(await readFile(file, "utf8"));
+    } catch (cause) {
+      throw new Error(`Cannot read ${file}: ${String(cause)}`, { cause });
     }
+    if (!Value.Check(manifestSchema, manifest) || manifest.run_id !== this.runId || !manifest.changes.every(validChange)) {
+      throw new Error(`Invalid changes or run id in ${file}`);
+    }
+    return manifest;
   }
 
   private async writeManifest(manifest: ChangeManifest): Promise<void> {
-    await mkdir(this.runDir, { recursive: true });
-    await writeFile(
-      join(this.runDir, CHANGE_MANIFEST_FILE),
-      `${JSON.stringify(manifest, null, 2)}\n`,
-      "utf8",
-    );
+    await writeJsonAtomic(join(this.runDir, CHANGE_MANIFEST_FILE), manifest);
   }
 }

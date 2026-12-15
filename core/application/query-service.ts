@@ -5,15 +5,12 @@
  * `RetrievalService`, so a second vault or a second fusion strategy never
  * touches this file.
  */
-import type { RetrievalHit } from "../domain/retrieval.ts";
 import type { BuiltContext, ContextBuilder } from "./context-builder.ts";
-import type { RetrievalService, RetrieverFailure } from "./retrieval-service.ts";
+import type { RetrievalResult, RetrievalService } from "./retrieval-service.ts";
 
-export interface QueryResult {
+export interface QueryResult extends RetrievalResult {
   question: string;
-  hits: RetrievalHit[];
   context: BuiltContext;
-  failures: RetrieverFailure[];
 }
 
 export class QueryService {
@@ -26,8 +23,8 @@ export class QueryService {
   }
 
   async query(question: string, options: { topK?: number } = {}): Promise<QueryResult> {
-    const { hits, failures } = await this.retrieval.retrieve(question, options);
-    const context = await this.contextBuilder.build(question, hits);
-    return { question, hits, context, failures };
+    const result = await this.retrieval.retrieve(question, options);
+    const context = await this.contextBuilder.build(question, result.hits);
+    return { question, ...result, context };
   }
 }

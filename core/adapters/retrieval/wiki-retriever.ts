@@ -9,7 +9,7 @@ import type { RetrievalHit, RetrievalOptions } from "../../domain/retrieval.ts";
 import type { KnowledgeEntity } from "../../domain/knowledge.ts";
 import type { SourceEntity } from "../../domain/source.ts";
 import type { Retriever } from "../../ports/retriever.ts";
-import type { VaultRepository } from "../../ports/vault-repository.ts";
+import type { VaultReader } from "../../ports/vault-repository.ts";
 
 export interface WikiRetrieverOptions {
   defaultTopK?: number;
@@ -24,10 +24,10 @@ export interface WikiRetrieverOptions {
 export class WikiRetriever implements Retriever {
   readonly name = "wiki";
 
-  private readonly vault: VaultRepository;
+  private readonly vault: VaultReader;
   private readonly options: WikiRetrieverOptions;
 
-  constructor(vault: VaultRepository, options: WikiRetrieverOptions = {}) {
+  constructor(vault: VaultReader, options: WikiRetrieverOptions = {}) {
     this.vault = vault;
     this.options = options;
   }

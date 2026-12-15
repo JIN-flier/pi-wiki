@@ -11,6 +11,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import type { ServiceCache } from "../core/bootstrap/create-services.ts";
 import {
   NO_LIBRARY_MESSAGE,
+  queryDiagnostics,
   type FederatedQueryResult,
 } from "../core/application/federated-query-service.ts";
 import { LIBRARIES_FILE } from "../core/bootstrap/libraries.ts";
@@ -51,39 +52,26 @@ async function handle(
     throw error;
   }
 
-  const warnings = [
-    ...result.issues.map((issue) => `${issue.code}: ${issue.root} — ${issue.message}`),
-    ...result.reports
-      .filter((report) => report.status !== "ok")
-      .map(
-        (report) =>
-          `${report.library.label}: ${report.status}${report.detail ? ` — ${report.detail}` : ""}`,
-      ),
-  ];
-  if (warnings.length > 0) notify(ctx, warnings.join("\n"), "warning");
+  const { warnings, unavailable } = queryDiagnostics(result);
+  if (warnings.length > 0) notify(ctx, warnings.join("\n"), unavailable ? "error" : "warning");
 
   if (result.hits.length === 0) {
-    notify(ctx, "No retrieval hits. Nothing to answer from.", "warning");
+    if (warnings.length === 0) notify(ctx, "No retrieval hits. Nothing to answer from.", "warning");
     await pi.sendUserMessage(
       [
         `Question: ${parsed.question}`,
-        ``,
-        `Retrieval returned no knowledge or source. Tell the user the wiki has no basis for this question, and name what would need to be ingested. Do not answer from general knowledge.`,
+        ...warnings,
+        warnings.length > 0
+          ? "Explain why retrieval was incomplete. Do not infer that the wiki lacks relevant material."
+          : "Retrieval returned no knowledge or source. Tell the user what would need to be ingested.",
+        "Do not answer from general knowledge.",
       ].join("\n"),
     );
     return;
   }
 
-  const failures = result.reports.flatMap((report) => report.failures ?? []);
-  const failureNote =
-    failures.length > 0
-      ? `\n\nRetriever failures (degraded result): ${failures
-          .map((failure) => `${failure.retriever}: ${failure.message}`)
-          .join("; ")}`
-      : "";
-
   const answered = result.reports.filter((report) => report.status !== "failed");
-  const example = answered[0]?.library.label ?? "local";
+  const example = answered[0]?.library.id ?? "local";
   const citation =
     answered.length >= 2
       ? [
@@ -96,7 +84,7 @@ async function handle(
   await pi.sendUserMessage(
     [
       result.context.text,
-      failureNote,
+      ...warnings,
       ``,
       `Answer from the context above.`,
       ...citation,

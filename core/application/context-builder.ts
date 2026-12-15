@@ -83,7 +83,7 @@ export class ContextBuilder {
       }
       spent += cost;
       used.push(hit);
-      const block = render(entity, this.maxBodyChars);
+      const block = render(entity, this.maxBodyChars, multi);
       if (entity.entityType === "knowledge") knowledgeBlocks.push(block);
       else sourceBlocks.push(block);
     }
@@ -101,8 +101,12 @@ export class ContextBuilder {
   }
 }
 
-function render(entity: ResolvedEntity, maxBodyChars: number): string {
-  const header = `### ${entity.id} | ${entity.title}`;
+function citationId(entity: Pick<RetrievalHit, "library" | "id">, multi: boolean): string {
+  return multi ? `${entity.library}:${entity.id}` : entity.id;
+}
+
+function render(entity: ResolvedEntity, maxBodyChars: number, multi: boolean): string {
+  const header = `### ${citationId(entity, multi)} | ${entity.title}`;
   const body = truncate(entity.body.trim(), maxBodyChars);
   if (entity.entityType === "knowledge") {
     const related = entity.related.map((ref) => (ref.title ? `${ref.id} (${ref.title})` : ref.id));
@@ -140,7 +144,7 @@ function renderMetadata(hits: RetrievalHit[], multi: boolean): string {
   if (hits.length === 0) return "(no results)";
   return hits
     .map((hit) => {
-      const id = multi ? `${hit.library}:${hit.id}` : hit.id;
+      const id = citationId(hit, multi);
       const fusion = (hit.fusionScore ?? 0).toFixed(4);
       return `- ${id} | rank ${hit.rank} | via ${hit.retrievedBy.join(", ")} | fusion ${fusion}`;
     })

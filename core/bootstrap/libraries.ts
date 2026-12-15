@@ -14,7 +14,7 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { DEFAULT_CONFIG, PACKAGE_ROOT, TEMPLATE_ROOT, loadConfig } from "./config.ts";
+import { ConfigError, PACKAGE_ROOT, TEMPLATE_ROOT, loadConfig } from "./config.ts";
 import { isReadableVault } from "../domain/vault-layout.ts";
 import type { LibraryIssue, LibraryRef, LibrarySet } from "../domain/library.ts";
 
@@ -53,7 +53,9 @@ export async function resolveLibraries(
 ): Promise<LibrarySet> {
   const issues: LibraryIssue[] = [];
   const localRoot = findLocalVaultRoot(cwd);
-  const local: LibraryRef | null = localRoot
+  const localIssue = localRoot && await configIssue(localRoot);
+  if (localIssue) issues.push(localIssue);
+  const local: LibraryRef | null = localRoot && !localIssue
     ? { id: "local", label: basename(localRoot), root: localRoot, origin: "local" }
     : null;
   const linked: LibraryRef[] = [];
@@ -162,16 +164,20 @@ async function reject(root: string, id: string, taken: Set<string>): Promise<Lib
       message: `${root} has no .wiki/config.yaml, or no sources/, wiki/ or maps/`,
     };
   }
-  const config = await loadConfig(root);
-  if (config.schema.version !== DEFAULT_CONFIG.schema.version) {
-    return {
-      root,
-      code: "SCHEMA_INCOMPATIBLE",
-      message: `schema version ${config.schema.version}, this build reads ${DEFAULT_CONFIG.schema.version}`,
-    };
-  }
+  const issue = await configIssue(root);
+  if (issue) return issue;
   if (taken.has(id)) return { root, code: "DUPLICATE", message: `library id "${id}" is already in use` };
   return null;
+}
+
+async function configIssue(root: string): Promise<LibraryIssue | null> {
+  try {
+    await loadConfig(root);
+    return null;
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return { root, code: error.code, message: error.message };
+  }
 }
 
 function isInside(parent: string, child: string): boolean {

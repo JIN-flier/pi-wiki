@@ -113,7 +113,7 @@ test("disabling a retriever still answers from the other one", async (t) => {
     new RetrievalService(
       [
         {
-          retriever: new QmdRetriever(store, 10),
+          retriever: new QmdRetriever(store, vault.services.vault, 10),
           topK: 10,
           enabled: true,
         },

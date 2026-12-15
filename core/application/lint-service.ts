@@ -10,7 +10,7 @@ import type { KnowledgeType } from "../domain/knowledge.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
 import type { IngestWorkspace } from "../ports/ingest-workspace.ts";
 import type { ManifestRepository } from "../ports/manifest-repository.ts";
-import type { VaultRepository, VaultSnapshot } from "../ports/vault-repository.ts";
+import type { VaultDocument, VaultRepository, VaultSnapshot } from "../ports/vault-repository.ts";
 import type { Schemas } from "../adapters/validation/schema-validator.ts";
 import { validateFrontmatter } from "../adapters/validation/schema-validator.ts";
 import { sha256Document, sha256File } from "../adapters/validation/hash.ts";
@@ -70,14 +70,6 @@ export interface LintRequest {
 
 export type WorkspaceOpener = (runId: string) => Promise<IngestWorkspace | null>;
 
-interface LintEntity {
-  id: string;
-  path: string;
-  frontmatter: Record<string, unknown>;
-  body: string;
-  origin: "vault" | "staged";
-}
-
 export class LintService {
   private readonly vault: VaultRepository;
   private readonly manifest: ManifestRepository;
@@ -104,9 +96,7 @@ export class LintService {
     const snapshot = await this.vault.snapshot();
     const errors: LintIssue[] = [];
     const warnings: LintIssue[] = [];
-    const sourceIds = new Set(snapshot.sources.map((source) => source.id));
-    const knowledgeIds = new Set(snapshot.knowledge.map((note) => note.id));
-    const documentPaths = new Set(snapshot.documents.keys());
+    const { sourceIds, knowledgeIds, documentPaths, duplicates } = indexDocuments(snapshot.documents);
 
     for (const doc of snapshot.documents.values()) {
       if (doc.parseError) {
@@ -128,21 +118,11 @@ export class LintService {
         errors.push(...result.errors);
         warnings.push(...result.warnings);
       } else {
-        // maps/ and index.md carry no identity, only links.
-        const links = extractLinks(doc.body);
-        const unresolvable = links.wikilinks.filter(
-          (target) =>
-            !sourceIds.has(target) &&
-            !knowledgeIds.has(target) &&
-            !documentPaths.has(normalizeTarget(target)),
-        );
-        for (const target of unresolvable) {
-          errors.push(issue("LINK_NOT_FOUND", doc.path, "wikilink", `[[${target}]] does not resolve`, "Point the link at an existing id or path"));
-        }
+        errors.push(...linksCheck(doc, sourceIds, knowledgeIds, documentPaths).errors);
       }
     }
 
-    errors.push(...this.checkVaultIds(snapshot));
+    errors.push(...duplicates);
 
     const manifest = await this.manifest.load();
     for (const entry of [...manifest.sources, ...manifest.knowledge]) {
@@ -177,13 +157,15 @@ export class LintService {
     const snapshot = await this.vault.snapshot();
     const errors: LintIssue[] = [];
     const warnings: LintIssue[] = [];
-    const targets = request.target ? new Set(request.target) : undefined;
-
-    const changes = (await workspace.listChanges()).filter(
+    const targets = request.target?.length ? new Set(request.target) : undefined;
+    const allChanges = await workspace.listChanges();
+    const changes = allChanges.filter(
       (change) => !targets || targets.has(change.target) || targets.has(change.staged_path),
     );
 
-    // 1. Change manifest integrity.
+    if (!targets && changes.filter((change) => change.kind === "source").length !== 1) {
+      errors.push(issue("SOURCE_MISMATCH", runId, "source_id", "a complete run needs exactly one source", "Stage this run's source note"));
+    }
     const seenTargets = new Set<string>();
     for (const change of changes) {
       if (!isSafeRelativePath(change.target)) {
@@ -205,8 +187,8 @@ export class LintService {
           continue;
         }
         if (change.base_sha256) {
-          const current = await this.vault.read(change.target);
-          const currentHash = sha256Document(current ?? { frontmatter: {}, body: "" });
+          const current = snapshot.documents.get(change.target);
+          const currentHash = current && sha256Document(current);
           if (currentHash !== change.base_sha256) {
             errors.push(issue("STALE_BASE", change.staged_path, "target", `${change.target} changed since it was staged`, "Re-read the published file and stage the update again"));
           }
@@ -214,103 +196,51 @@ export class LintService {
       }
     }
 
-    // 2. Parse candidates and build the effective entity sets.
-    const stagedEntities: LintEntity[] = [];
-    const stagedOriginals = new Map<string, string>();
-    for (const change of changes) {
+    // Resolve references against the post-commit view, even for single-file lint.
+    const staged = new Map<string, VaultDocument>();
+    for (const change of allChanges) {
       const text = await workspace.readCandidate(change.staged_path);
       if (text === null) {
-        errors.push(issue("CHANGE_MANIFEST_INVALID", change.staged_path, "staged_path", "candidate file is missing", "Write the candidate again"));
-        continue;
-      }
-      const parsed = parseMarkdown(text);
-      if (parsed.parseError) {
-        errors.push(issue("FRONTMATTER_PARSE", change.target, undefined, parsed.parseError, "Fix the YAML frontmatter"));
-        continue;
-      }
-      stagedEntities.push({
-        id: typeof parsed.frontmatter.id === "string" ? parsed.frontmatter.id : "",
-        path: change.target,
-        frontmatter: parsed.frontmatter,
-        body: parsed.body,
-        origin: "staged",
-      });
-      if (change.kind === "source" && typeof parsed.frontmatter.original_file === "string") {
-        stagedOriginals.set(change.target, parsed.frontmatter.original_file);
-      }
-    }
-
-    const sources = new Map<string, LintEntity>(
-      snapshot.sources.map((source) => [
-        source.id,
-        { id: source.id, path: source.path, frontmatter: source.frontmatter as unknown as Record<string, unknown>, body: source.body, origin: "vault" },
-      ]),
-    );
-    const knowledge = new Map<string, LintEntity>(
-      snapshot.knowledge.map((note) => [
-        note.id,
-        { id: note.id, path: note.path, frontmatter: note.frontmatter as unknown as Record<string, unknown>, body: note.body, origin: "vault" },
-      ]),
-    );
-    const publishedPaths = new Set(snapshot.documents.keys());
-    for (const change of changes) {
-      if (change.kind === "map" || change.kind === "index") publishedPaths.add(change.target);
-    }
-
-    for (const change of changes) {
-      if (change.action !== "update") continue;
-      const existing = await this.vault.read(change.target);
-      const id = typeof existing?.frontmatter.id === "string" ? existing.frontmatter.id : "";
-      if (change.target.startsWith("sources/")) sources.delete(id);
-      else if (change.target.startsWith("wiki/")) knowledge.delete(id);
-    }
-    for (const entity of stagedEntities) {
-      if (entity.origin !== "staged") continue;
-      if (entity.path.startsWith("sources/") && isSourceId(entity.id)) sources.set(entity.id, entity);
-      if (entity.path.startsWith("wiki/") && isKnowledgeId(entity.id)) knowledge.set(entity.id, entity);
-    }
-
-    // 3. Per-entity schema, identity, hash and link checks.
-    const sourceIds = new Set(sources.keys());
-    const knowledgeIds = new Set(knowledge.keys());
-    for (const change of changes) {
-      const entity = stagedEntities.find((item) => item.path === change.target);
-      if (!entity) continue;
-      const doc = {
-        path: entity.path,
-        frontmatter: entity.frontmatter,
-        body: entity.body,
-      };
-      if (change.action === "update" && change.target.startsWith("sources/")) {
-        const published = await this.vault.read(change.target);
-        const publishedId = published?.frontmatter.id;
-        if (typeof publishedId === "string" && publishedId !== entity.id) {
-          errors.push(issue("ID_CHANGED", entity.path, "id", `an update cannot change the id (${publishedId} -> ${entity.id})`, "Keep the published id"));
+        if (seenTargets.has(change.target)) {
+          errors.push(issue("CHANGE_MANIFEST_INVALID", change.staged_path, "staged_path", "candidate file is missing", "Write the candidate again"));
         }
-      }
-      if (change.action === "update" && change.target.startsWith("wiki/")) {
-        const published = await this.vault.read(change.target);
-        const publishedId = published?.frontmatter.id;
-        if (typeof publishedId === "string" && publishedId !== entity.id) {
-          errors.push(issue("ID_CHANGED", entity.path, "id", `an update cannot change the id (${publishedId} -> ${entity.id})`, "Keep the published id"));
-        }
-      }
-      if (change.target === "index.md" || change.target.startsWith("maps/")) {
-        errors.push(...linksCheck(entity, sourceIds, knowledgeIds, publishedPaths).errors);
         continue;
       }
-      if (change.target.startsWith("sources/")) {
-        const result = await this.checkSourceEntity(doc, snapshot, stagedOriginals.get(change.target), state);
+      staged.set(change.target, { path: change.target, ...parseMarkdown(text) });
+    }
+    const documents = new Map([...snapshot.documents, ...staged]);
+    const { sourceIds, knowledgeIds, documentPaths, duplicates } = indexDocuments(documents);
+    errors.push(...duplicates.filter((error) => !targets || seenTargets.has(error.file)));
+
+    for (const change of changes) {
+      const doc = staged.get(change.target);
+      if (!doc) continue;
+      if (doc.parseError) {
+        errors.push(issue("FRONTMATTER_PARSE", doc.path, undefined, doc.parseError, "Fix the YAML frontmatter"));
+        continue;
+      }
+      if (change.kind === "map" || change.kind === "index") {
+        errors.push(...linksCheck(doc, sourceIds, knowledgeIds, documentPaths).errors);
+        continue;
+      }
+      const id = doc.frontmatter.id;
+      const publishedId = snapshot.documents.get(doc.path)?.frontmatter.id;
+      if (change.action === "update" && typeof publishedId === "string" && publishedId !== id) {
+        errors.push(issue("ID_CHANGED", doc.path, "id", `an update cannot change the id (${publishedId} -> ${String(id)})`, "Keep the published id"));
+      }
+      if (change.kind === "source") {
+        const result = await this.checkSourceEntity(doc, snapshot, state);
         errors.push(...result.errors);
-        if (entity.id !== state.source_id) {
-          errors.push(issue("SOURCE_MISMATCH", entity.path, "id", `source id ${entity.id} is not this run's source ${state.source_id}`, "Use the source id reported by /wiki-ingest"));
+        if (id !== state.source_id || (change.id !== undefined && change.id !== state.source_id)) {
+          errors.push(issue("SOURCE_MISMATCH", doc.path, "id", `expected this run's source ${state.source_id}`, "Use the source id reported by /wiki-ingest"));
         }
-      } else if (change.target.startsWith("wiki/")) {
-        const result = this.checkKnowledgeEntity(doc, sourceIds, knowledgeIds, publishedPaths);
+      } else {
+        if (change.id !== undefined && change.id !== id) {
+          errors.push(issue("ID_CHANGED", doc.path, "id", `expected staged id ${change.id}`, "Keep the allocated or published id"));
+        }
+        const result = this.checkKnowledgeEntity(doc, sourceIds, knowledgeIds, documentPaths);
         errors.push(...result.errors);
         warnings.push(...result.warnings);
-      } else {
-        errors.push(issue("PATH_CONVENTION", entity.path, "target", "candidate target is outside sources/, wiki/, maps/ or index.md", "Choose a target the vault knows about"));
       }
     }
 
@@ -327,7 +257,6 @@ export class LintService {
   private async checkSourceEntity(
     doc: { path: string; frontmatter: Record<string, unknown>; body: string },
     snapshot: VaultSnapshot,
-    stagedOriginal?: string,
     state?: { input_sha256: string; input_original_name: string },
   ): Promise<{ errors: LintIssue[] }> {
     const errors: LintIssue[] = [];
@@ -359,8 +288,8 @@ export class LintService {
       errors.push(issue("PATH_UNSAFE", doc.path, "original_file", "original_file must be a plain file name", "Use the input file name only"));
     }
 
-    if (stagedOriginal !== undefined && state) {
-      if (stagedOriginal !== state.input_original_name) {
+    if (state) {
+      if (originalFile !== state.input_original_name) {
         errors.push(issue("SOURCE_MISMATCH", doc.path, "original_file", `original_file must be ${state.input_original_name}`, "Copy the name from the ingest kickoff"));
       }
       if (doc.frontmatter.sha256 !== state.input_sha256) {
@@ -446,37 +375,34 @@ export class LintService {
       }
       if (ref === id) warnings.push(issue("SELF_REFERENCE", doc.path, "related", "note links to itself", "Remove the self reference"));
     }
-    const linkResult = linksCheck(
-      { id: typeof id === "string" ? id : "", path: doc.path, body: doc.body },
-      sourceIds,
-      knowledgeIds,
-      documentPaths,
-    );
-    errors.push(...linkResult.errors);
+    errors.push(...linksCheck(doc, sourceIds, knowledgeIds, documentPaths).errors);
     return { errors, warnings };
-  }
-
-  private checkVaultIds(snapshot: VaultSnapshot): LintIssue[] {
-    const issues: LintIssue[] = [];
-    const byId = new Map<string, string[]>();
-    for (const doc of snapshot.documents.values()) {
-      const id = doc.frontmatter.id;
-      if (typeof id !== "string") continue;
-      byId.set(id, [...(byId.get(id) ?? []), doc.path]);
-    }
-    for (const [id, paths] of byId) {
-      if (paths.length > 1) {
-        for (const path of paths) {
-          issues.push(issue("ID_DUPLICATE", path, "id", `id ${id} appears in ${paths.length} files`, "Keep one file per id"));
-        }
-      }
-    }
-    return issues;
   }
 }
 
+function indexDocuments(documents: Map<string, VaultDocument>) {
+  const sourceIds = new Set<string>();
+  const knowledgeIds = new Set<string>();
+  const byId = new Map<string, string[]>();
+  for (const doc of documents.values()) {
+    const id = doc.frontmatter.id;
+    if (typeof id !== "string") continue;
+    byId.set(id, [...(byId.get(id) ?? []), doc.path]);
+    if (doc.path.startsWith("sources/") && isSourceId(id)) sourceIds.add(id);
+    if (doc.path.startsWith("wiki/") && isKnowledgeId(id) && isKnowledgeType(doc.frontmatter.type)) knowledgeIds.add(id);
+  }
+  const duplicates: LintIssue[] = [];
+  for (const [id, paths] of byId) {
+    if (paths.length < 2) continue;
+    for (const path of paths) {
+      duplicates.push(issue("ID_DUPLICATE", path, "id", `id ${id} appears in ${paths.length} files`, "Keep one file per id"));
+    }
+  }
+  return { sourceIds, knowledgeIds, documentPaths: new Set(documents.keys()), duplicates };
+}
+
 function linksCheck(
-  entity: { id: string; path: string; body: string },
+  entity: { path: string; body: string },
   sourceIds: Set<string>,
   knowledgeIds: Set<string>,
   extraPaths: Set<string>,

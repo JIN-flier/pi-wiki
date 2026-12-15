@@ -3,11 +3,9 @@
  *
  * Each library is asked in parallel and reports for itself, so one missing
  * index or one throwing retriever degrades one library instead of the answer.
- * The fused list is then deduplicated and rendered once, which is what keeps
- * three libraries from producing three copies of the same paragraph.
  */
 import type { BuiltContext, ContextBuilder } from "./context-builder.ts";
-import type { RetrievalService, RetrieverFailure } from "./retrieval-service.ts";
+import type { RetrievalResult, RetrievalService, RetrieverFailure } from "./retrieval-service.ts";
 import { dedupeAcrossLibraries } from "../adapters/retrieval/library-fusion.ts";
 import type { LibraryIssue, LibraryRef } from "../domain/library.ts";
 import type { RetrievalHit } from "../domain/retrieval.ts";
@@ -18,10 +16,9 @@ export const NO_LIBRARY_MESSAGE = "no library is available for this project";
 
 export interface LibraryReport {
   library: LibraryRef;
-  status: "ok" | "degraded" | "failed";
+  status: RetrievalResult["status"];
   hits: number;
   detail?: string;
-  /** Retrievers that threw inside this library; the rest of it still answered. */
   failures?: RetrieverFailure[];
 }
 
@@ -59,7 +56,7 @@ export class FederatedQueryService {
 
   async query(question: string, options: { topK?: number } = {}): Promise<FederatedQueryResult> {
     const { containers, issues, fusion, context, duplicatePolicy } = this.options;
-    if (containers.length === 0) throw new Error(NO_LIBRARY_MESSAGE);
+    if (containers.length === 0 && issues.length === 0) throw new Error(NO_LIBRARY_MESSAGE);
 
     const topK = options.topK ?? this.options.fusedTopK ?? 10;
     const settled = await Promise.allSettled(
@@ -80,14 +77,15 @@ export class FederatedQueryService {
         });
         return;
       }
-      lists.push({ library: container.ref, hits: outcome.value.hits });
-      const degraded = container.indexStatus !== "ready";
+      const { status, hits, failures } = outcome.value;
+      if (status !== "failed") lists.push({ library: container.ref, hits });
+      const indexUnavailable = container.indexStatus !== "ready";
       reports.push({
         library: container.ref,
-        status: degraded ? "degraded" : "ok",
-        hits: outcome.value.hits.length,
-        ...(degraded ? { detail: container.indexMessage ?? "no usable index" } : {}),
-        ...(outcome.value.failures.length > 0 ? { failures: outcome.value.failures } : {}),
+        status: indexUnavailable && status === "ok" ? "degraded" : status,
+        hits: hits.length,
+        ...(indexUnavailable ? { detail: container.indexMessage ?? "no usable index" } : {}),
+        ...(failures.length > 0 ? { failures } : {}),
       });
     });
 
@@ -100,6 +98,19 @@ export class FederatedQueryService {
     });
     return { question, hits, context: built, reports, issues };
   }
+}
+
+export function queryDiagnostics({ issues, reports }: FederatedQueryResult) {
+  const warnings = issues.map((issue) => `${issue.code}: ${issue.root} — ${issue.message}`);
+  for (const { library, status, detail, failures } of reports) {
+    if (status === "ok") continue;
+    const reasons = failures?.map(({ retriever, message }) => `${retriever}: ${message}`) ?? [];
+    if (detail) reasons.unshift(detail);
+    warnings.push(`${library.label}: ${status} — ${reasons.join("; ")}`);
+  }
+  const unavailable = reports.every((report) => report.status === "failed");
+  if (unavailable) warnings.unshift("Retrieval unavailable. All libraries failed.");
+  return { warnings, unavailable };
 }
 
 /** One line per answered library, plus every library that was skipped. */

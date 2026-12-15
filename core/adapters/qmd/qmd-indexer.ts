@@ -265,21 +265,42 @@ function messageOf(error: unknown): string {
 }
 
 export class QmdIndexer implements Indexer {
-  private readonly store: QmdStore;
+  private readonly dbPath: string;
+  private reader?: QmdStore;
+  private writer?: QmdStore;
 
-  constructor(store: QmdStore) {
-    this.store = store;
+  constructor(dbPath: string) {
+    this.dbPath = dbPath;
+  }
+
+  search(query: string, topK: number): SearchRow[] {
+    if (this.writer) return this.writer.search(query, topK);
+    if (!this.reader) {
+      const opened = QmdStore.openExisting(this.dbPath);
+      if (opened.status !== "ready") throw new Error(opened.message);
+      this.reader = opened.store;
+    }
+    return this.reader.search(query, topK);
+  }
+
+  private writable(): QmdStore {
+    this.reader?.close();
+    this.reader = undefined;
+    return (this.writer ??= QmdStore.create(this.dbPath));
   }
 
   async rebuild(documents: IndexDocument[]): Promise<IndexStatus> {
-    return this.store.rebuild(documents);
+    return this.writable().rebuild(documents);
   }
 
   async sync(documents: IndexDocument[]): Promise<IndexStatus> {
-    return this.store.sync(documents);
+    return this.writable().sync(documents);
   }
 
   close(): void {
-    this.store.close();
+    this.reader?.close();
+    this.writer?.close();
+    this.reader = undefined;
+    this.writer = undefined;
   }
 }

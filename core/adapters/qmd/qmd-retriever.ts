@@ -3,25 +3,34 @@
  * It never merges lists and never builds context; it only recalls ranked ids.
  */
 import type { RetrievalHit, RetrievalOptions } from "../../domain/retrieval.ts";
+import type { VaultReader } from "../../ports/vault-repository.ts";
 import type { Retriever } from "../../ports/retriever.ts";
 import type { QmdStore, SearchRow } from "./qmd-indexer.ts";
 
 export class QmdRetriever implements Retriever {
   readonly name = "bm25";
 
-  private readonly store: QmdStore;
+  private readonly store: Pick<QmdStore, "search">;
+  private readonly vault: VaultReader;
   private readonly defaultTopK: number;
   private readonly library: string;
 
-  constructor(store: QmdStore, defaultTopK = 20, library = "local") {
+  constructor(store: Pick<QmdStore, "search">, vault: VaultReader, defaultTopK = 20, library = "local") {
     this.store = store;
+    this.vault = vault;
     this.defaultTopK = defaultTopK;
     this.library = library;
   }
 
   async search(query: string, options: RetrievalOptions = {}): Promise<RetrievalHit[]> {
     const rows = this.store.search(query, options.topK ?? this.defaultTopK);
-    return rows.map((row, index) => toHit(row, index, this.name, this.library));
+    if (rows.length === 0) return [];
+    // Markdown can change before a stale index is rebuilt.
+    const { sources, knowledge } = await this.vault.snapshot();
+    const paths = new Map([...sources, ...knowledge].map((entry) => [entry.id, entry.path]));
+    return rows
+      .filter((row) => paths.get(row.id) === row.path)
+      .map((row, index) => toHit(row, index, this.name, this.library));
   }
 }
 

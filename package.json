@@ -27,12 +27,12 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",
+    "typebox": "^1.4.9",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.9.1",
     "@types/node": "^26.6.12",
-    "typebox": "^1.4.9",
     "typescript": "^7.0.2"
   }
 }

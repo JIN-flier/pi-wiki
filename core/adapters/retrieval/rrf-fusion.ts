@@ -4,7 +4,7 @@
  * RRF merges ranks, not scores, so a BM25 score and a graph-walk score never
  * need a shared scale. k damps the weight of top ranks; 60 is the usual default.
  */
-import { hitKey, type RetrievalHit } from "../../domain/retrieval.ts";
+import { federatedKey, type RetrievalHit } from "../../domain/retrieval.ts";
 import type { FusionOptions, FusionStrategy } from "../../ports/fusion-strategy.ts";
 
 export class RrfFusion implements FusionStrategy {
@@ -22,7 +22,7 @@ export class RrfFusion implements FusionStrategy {
     for (const hits of resultSets) {
       hits.forEach((hit, index) => {
         const rank = hit.rank > 0 ? hit.rank : index + 1;
-        const key = hitKey(hit);
+        const key = federatedKey(hit);
         const contribution = 1 / (this.k + rank);
         const existing = merged.get(key);
         if (!existing) {
