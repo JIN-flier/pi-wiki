@@ -1,306 +1,126 @@
-/**
- * SQLite FTS5 index adapter.
- *
- * "qmd" here is the SQLite FTS5 substrate qmd uses: one database, BM25 ranking,
- * incremental upserts, full rebuild from Markdown at any time. No external CLI,
- * no server, no network.
- */
-import { mkdirSync, statSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { sha256Text } from "../validation/hash.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { backup, DatabaseSync } from "node:sqlite";
 import type { IndexDocument, IndexStatus, Indexer } from "../../ports/indexer.ts";
+import { INDEX_FORMAT, assertIndexFiles, indexConfig, inspectIndex, loadQmd } from "./qmd-database.ts";
+import { withModel, type VectorConfig } from "./model.ts";
+import { projections } from "./projection.ts";
 
-/** The three answers to "can I read this vault's index?". */
-export type IndexOpen =
-  | { status: "ready"; store: QmdStore }
-  | { status: "missing"; message: string }
-  | { status: "unusable"; message: string };
-
-export interface SearchRow {
-  id: string;
-  entityType: "knowledge" | "source";
-  path: string;
-  title: string;
-  summary: string;
-  body: string;
-  score: number;
-}
-
-/** Stop words carry no signal for BM25 and only add OR branches. */
-const STOP_WORDS = new Set([
-  "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for", "from", "how", "in",
-  "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when", "where",
-  "which", "who", "why", "with",
-]);
-
-export function toFtsQuery(query: string): string {
-  const terms = query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}_-]+/u)
-    .filter((term) => term.length > 1 && !STOP_WORDS.has(term));
-  if (terms.length === 0) return "";
-  // Quoting each term keeps FTS5 operators out of user input.
-  return terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(" OR ");
-}
-
-export class QmdStore {
-  private readonly db: DatabaseSync;
-
-  private constructor(db: DatabaseSync) {
-    this.db = db;
-  }
-
-  /** Open for writing, creating the database and its schema when absent. */
-  static create(dbPath: string): QmdStore {
-    mkdirSync(dirname(dbPath), { recursive: true });
-    const db = new DatabaseSync(dbPath);
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS docs (
-        id TEXT PRIMARY KEY,
-        entity_type TEXT NOT NULL,
-        path TEXT NOT NULL,
-        title TEXT NOT NULL,
-        tags TEXT NOT NULL,
-        aliases TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        body TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        content_hash TEXT NOT NULL
-      );
-      CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-        id UNINDEXED, title, tags, aliases, summary, body,
-        tokenize='porter unicode61'
-      );
-    `);
-    return new QmdStore(db);
-  }
-
-  /**
-   * Open an index this process does not own, read-only.
-   *
-   * No directory, no DDL, no journal: a linked vault's `.wiki/` must be
-   * byte-identical after a query. A missing file is reported, never created.
-   */
-  static openExisting(dbPath: string): IndexOpen {
-    let isFile = false;
-    try {
-      isFile = statSync(dbPath).isFile();
-    } catch {
-      isFile = false;
-    }
-    if (!isFile) return { status: "missing", message: `${dbPath} is not a file` };
-
-    let db: DatabaseSync;
-    try {
-      db = new DatabaseSync(dbPath, { readOnly: true });
-    } catch (error) {
-      return { status: "unusable", message: messageOf(error) };
-    }
-    try {
-      const names = new Set(
-        (db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all() as {
-          name: string;
-        }[]).map((row) => row.name),
-      );
-      for (const table of ["docs", "docs_fts"]) {
-        if (!names.has(table)) {
-          throw new Error(`index has no ${table} table`);
-        }
-      }
-    } catch (error) {
-      closeQuietly(db);
-      return { status: "unusable", message: messageOf(error) };
-    }
-    return { status: "ready", store: new QmdStore(db) };
-  }
-
-  rebuild(documents: IndexDocument[]): IndexStatus {
-    this.db.exec("DELETE FROM docs; DELETE FROM docs_fts;");
-    this.write(documents);
-    return { documents: this.count(), rebuiltAt: new Date().toISOString() };
-  }
-
-  sync(documents: IndexDocument[]): IndexStatus {
-    const existing = new Map<string, string>();
-    for (const row of this.db.prepare("SELECT id, content_hash FROM docs").all() as {
-      id: string;
-      content_hash: string;
-    }[]) {
-      existing.set(row.id, row.content_hash);
-    }
-    const keep = new Set(documents.map((document) => document.id));
-    const stale = [...existing.keys()].filter((id) => !keep.has(id));
-    const remove = this.db.prepare("DELETE FROM docs WHERE id = ?");
-    const removeFts = this.db.prepare("DELETE FROM docs_fts WHERE id = ?");
-    for (const id of stale) {
-      remove.run(id);
-      removeFts.run(id);
-    }
-    const changed = documents.filter((document) => existing.get(document.id) !== hashOf(document));
-    this.write(changed);
-    return { documents: this.count(), rebuiltAt: new Date().toISOString() };
-  }
-
-  search(query: string, topK: number): SearchRow[] {
-    const match = toFtsQuery(query);
-    if (!match) return [];
-    const rows = this.db
-      .prepare(
-        `SELECT d.id, d.entity_type, d.path, d.title, d.summary, d.body,
-                bm25(docs_fts, 10.0, 5.0, 5.0, 3.0, 1.0) AS bm25_score
-           FROM docs_fts
-           JOIN docs d ON d.id = docs_fts.id
-          WHERE docs_fts MATCH ?
-          ORDER BY bm25_score
-          LIMIT ?`,
-      )
-      .all(match, topK) as {
-      id: string;
-      entity_type: "knowledge" | "source";
-      path: string;
-      title: string;
-      summary: string;
-      body: string;
-      bm25_score: number;
-    }[];
-    return rows.map((row) => ({
-      id: row.id,
-      entityType: row.entity_type,
-      path: row.path,
-      title: row.title,
-      summary: row.summary,
-      body: row.body,
-      // bm25() returns a negative number; flip it so larger is better.
-      score: -row.bm25_score,
-    }));
-  }
-
-  count(): number {
-    const row = this.db.prepare("SELECT COUNT(*) AS n FROM docs").get() as { n: number };
-    return Number(row.n);
-  }
-
-  close(): void {
-    this.db.close();
-  }
-
-  private write(documents: IndexDocument[]): void {
-    const upsert = this.db.prepare(
-      `INSERT INTO docs (id, entity_type, path, title, tags, aliases, summary, body, updated_at, content_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         entity_type = excluded.entity_type,
-         path = excluded.path,
-         title = excluded.title,
-         tags = excluded.tags,
-         aliases = excluded.aliases,
-         summary = excluded.summary,
-         body = excluded.body,
-         updated_at = excluded.updated_at,
-         content_hash = excluded.content_hash`,
-    );
-    const dropFts = this.db.prepare("DELETE FROM docs_fts WHERE id = ?");
-    const insertFts = this.db.prepare(
-      "INSERT INTO docs_fts (id, title, tags, aliases, summary, body) VALUES (?, ?, ?, ?, ?, ?)",
-    );
-    this.db.exec("BEGIN");
-    try {
-      for (const document of documents) {
-        upsert.run(
-          document.id,
-          document.entityType,
-          document.path,
-          document.title,
-          document.tags.join(" "),
-          document.aliases.join(" "),
-          document.summary,
-          document.body,
-          document.updatedAt,
-          hashOf(document),
-        );
-        dropFts.run(document.id);
-        insertFts.run(
-          document.id,
-          document.title,
-          document.tags.join(" "),
-          document.aliases.join(" "),
-          document.summary,
-          document.body,
-        );
-      }
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-}
-
-function hashOf(document: IndexDocument): string {
-  return sha256Text(
-    JSON.stringify([
-      document.entityType,
-      document.path,
-      document.title,
-      document.tags,
-      document.aliases,
-      document.summary,
-      document.body,
-      document.updatedAt,
-    ]),
-  );
-}
-
-function closeQuietly(db: DatabaseSync): void {
+// SQLite backup takes a consistent snapshot including WAL and publishes it
+// in one destination transaction. Never copy or rename an open WAL database.
+async function copyIndex(source: string, target: string): Promise<void> {
+  const db = new DatabaseSync(source, { readOnly: true });
   try {
+    await backup(db, target);
+  } finally {
     db.close();
-  } catch {
-    // A handle we cannot close is already unusable; the message matters more.
   }
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+async function prepareLegacy(dbPath: string): Promise<void> {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    if (!(names.has("docs") && names.has("docs_fts")) && !names.has("pi_wiki_index")) {
+      throw new Error(`Refusing to replace an unrelated database: ${dbPath}`);
+    }
+  } finally {
+    db.close();
+  }
+  const dir = await mkdtemp(join(dirname(dbPath), "previous-index-"));
+  await copyIndex(dbPath, join(dir, basename(dbPath)));
 }
 
 export class QmdIndexer implements Indexer {
   private readonly dbPath: string;
-  private reader?: QmdStore;
-  private writer?: QmdStore;
+  private readonly vector: VectorConfig;
+  private readonly root: string;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, vector: VectorConfig, root: string) {
     this.dbPath = dbPath;
+    this.vector = vector;
+    this.root = root;
   }
 
-  search(query: string, topK: number): SearchRow[] {
-    if (this.writer) return this.writer.search(query, topK);
-    if (!this.reader) {
-      const opened = QmdStore.openExisting(this.dbPath);
-      if (opened.status !== "ready") throw new Error(opened.message);
-      this.reader = opened.store;
-    }
-    return this.reader.search(query, topK);
+  rebuild(documents: IndexDocument[]): Promise<IndexStatus> {
+    return this.write(documents, true);
   }
 
-  private writable(): QmdStore {
-    this.reader?.close();
-    this.reader = undefined;
-    return (this.writer ??= QmdStore.create(this.dbPath));
-  }
-
-  async rebuild(documents: IndexDocument[]): Promise<IndexStatus> {
-    return this.writable().rebuild(documents);
-  }
-
-  async sync(documents: IndexDocument[]): Promise<IndexStatus> {
-    return this.writable().sync(documents);
+  sync(documents: IndexDocument[]): Promise<IndexStatus> {
+    return this.write(documents, false);
   }
 
   close(): void {
-    this.reader?.close();
-    this.writer?.close();
-    this.reader = undefined;
-    this.writer = undefined;
+    // Each operation owns and awaits its SDK handles, including failed runs.
+  }
+
+  private async write(documents: IndexDocument[], rebuild: boolean): Promise<IndexStatus> {
+    const { createStore } = await loadQmd();
+    assertIndexFiles(this.dbPath, this.root);
+    const current = inspectIndex(this.dbPath, this.root);
+    if (current.status === "unusable") await prepareLegacy(this.dbPath);
+    const scratch = await mkdtemp(join(tmpdir(), "pi-wiki-qmd-"));
+    try {
+      const dbPath = join(scratch, "next.db");
+      if (!rebuild && current.status === "ready") await copyIndex(this.dbPath, dbPath);
+      // Never scan the vault. QMD only sees the projections of the published
+      // snapshot. Content-addressed paths also avoid stale CJK update triggers.
+      const path = join(scratch, "published");
+      await mkdir(path);
+      let count = 0;
+      for (const document of documents) {
+        for (const { filename, markdown } of projections(document)) {
+          if (basename(filename) !== filename) throw new Error("Invalid projection filename");
+          await writeFile(join(path, filename), markdown, { flag: "wx" });
+          count++;
+        }
+      }
+      const store = await createStore({ dbPath, config: indexConfig(path) });
+      try {
+        const result = await store.update();
+        if (result.skipped || (await store.getStatus()).totalDocuments !== count) {
+          throw new Error("QMD did not index the complete published snapshot");
+        }
+      } finally {
+        await store.close();
+      }
+
+      let fingerprint: string | null = null;
+      let vectorError: string | undefined;
+      if (this.vector.mode !== "off" && count > 0) {
+        try {
+          fingerprint = await withModel(this.vector, this.root, async model => {
+            const { identity } = model;
+            const same = current.status === "ready" && current.fingerprint === identity;
+            const embedding = await createStore({ dbPath, config: indexConfig(path, model) });
+            try {
+              const signal = AbortSignal.timeout(this.vector.timeout_ms);
+              const result = await embedding.embed({ maxDocsPerBatch: 1, force: !same, signal });
+              signal.throwIfAborted();
+              if (result.errors) throw new Error("Embedding failed for one or more documents");
+              return identity;
+            } finally {
+              await embedding.close();
+            }
+          });
+        } catch (error) {
+          vectorError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec("CREATE TABLE IF NOT EXISTS pi_wiki_index(format TEXT PRIMARY KEY, fingerprint TEXT)");
+        db.prepare("INSERT OR REPLACE INTO pi_wiki_index VALUES (?, ?)").run(INDEX_FORMAT, fingerprint);
+      } finally {
+        db.close();
+      }
+      assertIndexFiles(this.dbPath, this.root);
+      await mkdir(dirname(this.dbPath), { recursive: true });
+      await copyIndex(dbPath, this.dbPath);
+      return { documents: documents.length, rebuiltAt: new Date().toISOString(), ...(vectorError ? { vectorError } : {}) };
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   }
 }

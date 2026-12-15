@@ -10,9 +10,6 @@ import { ManifestJson } from "../adapters/manifest/manifest-json.ts";
 import { IngestLedgerJson } from "../adapters/manifest/ingest-ledger-json.ts";
 import { JsonTransactionJournal } from "../adapters/transaction/json-transaction-journal.ts";
 import { QmdIndexer } from "../adapters/qmd/qmd-indexer.ts";
-import { QmdRetriever } from "../adapters/qmd/qmd-retriever.ts";
-import { WikiRetriever } from "../adapters/retrieval/wiki-retriever.ts";
-import { RrfFusion } from "../adapters/retrieval/rrf-fusion.ts";
 import { loadSchemas } from "../adapters/validation/schema-validator.ts";
 import { IndexService } from "../application/index-service.ts";
 import { IngestService } from "../application/ingest-service.ts";
@@ -20,10 +17,9 @@ import { LintService } from "../application/lint-service.ts";
 import { ContextBuilder } from "../application/context-builder.ts";
 import { publishedVault } from "../application/read-published.ts";
 import { QueryService } from "../application/query-service.ts";
-import { RetrievalService } from "../application/retrieval-service.ts";
-import type { RetrieverRegistration } from "../application/retrieval-service.ts";
 import { VaultEntityResolver } from "../adapters/markdown/vault-entity-resolver.ts";
 import type { FederatedQueryService } from "../application/federated-query-service.ts";
+import { createRetrieval } from "./create-query-container.ts";
 import { QueryCache } from "./query-cache.ts";
 import { loadConfig, type WikiConfig } from "./config.ts";
 import { resolveLibraries, resolveVaultRoot } from "./libraries.ts";
@@ -64,11 +60,11 @@ export async function createServices(options: {
   const manifest = new ManifestJson(root);
   const journal = new JsonTransactionJournal(root, config.paths.transactions);
   const ledger = new IngestLedgerJson(root);
-  const indexer = new QmdIndexer(join(root, config.index.database));
+  const indexer = new QmdIndexer(join(root, config.index.database), config.retrieval.retrievers.vector, root);
   const stagingRoot = workspaceDir(root, config);
 
   const published = publishedVault(vault);
-  const indexService = new IndexService(indexer, publishedVault(vault));
+  const indexService = new IndexService(indexer, published);
   const openWorkspace = (runId: string) => StagingWorkspace.open(stagingRoot, runId);
   const createWorkspace = (state: IngestState) => StagingWorkspace.create(stagingRoot, state);
   const listRuns = () => StagingWorkspace.listRuns(stagingRoot);
@@ -93,28 +89,7 @@ export async function createServices(options: {
     },
   );
 
-  const registrations: RetrieverRegistration[] = [];
-  const bm25 = config.retrieval.retrievers.bm25;
-  if (bm25?.enabled !== false) {
-    registrations.push({
-      retriever: new QmdRetriever(indexer, published, bm25?.top_k ?? 20, "local"),
-      topK: bm25?.top_k ?? 20,
-      enabled: true,
-    });
-  }
-  const wiki = config.retrieval.retrievers.wiki;
-  if (wiki?.enabled !== false) {
-    registrations.push({
-      retriever: new WikiRetriever(published, { defaultTopK: wiki?.top_k ?? 20, library: "local" }),
-      topK: wiki?.top_k ?? 20,
-      enabled: true,
-    });
-  }
-
-  const fusion = new RrfFusion(config.retrieval.fusion.rrf_k);
-  const retrieval = new RetrievalService(registrations, fusion, {
-    fusedTopK: config.retrieval.fused_top_k,
-  });
+  const retrieval = createRetrieval(config, root, "local", published);
   const queryService = new QueryService(
     retrieval,
     new ContextBuilder(new VaultEntityResolver("local", published)),
@@ -152,7 +127,7 @@ export { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION } from "./federation-d
  *
  * It holds two kinds of container. `get` is the full one a project owns and may
  * write to. `federation` builds read-only containers, one per library, cached by
- * root so a session opens each index once.
+ * root. Each SDK operation closes its own handle.
  */
 export class ServiceCache {
   private readonly byRoot = new Map<string, Promise<WikiServices>>();

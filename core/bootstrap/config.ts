@@ -34,6 +34,12 @@ const configSchema = Type.Object({
     retrievers: Type.Object({
       bm25: Type.Object({ ...retriever, provider: fixed("qmd") }, section),
       wiki: Type.Object(retriever, section),
+      vector: Type.Object({
+        mode: Type.Union([Type.Literal("off"), Type.Literal("local"), Type.Literal("remote")], { default: "off" }),
+        profile: Type.String({ default: "default", pattern: "^[A-Za-z0-9_-]+$" }),
+        top_k: Type.Integer({ minimum: 1, maximum: 100, default: 3 }),
+        timeout_ms: Type.Integer({ minimum: 1, maximum: 2147483647, default: 30000 }),
+      }, section),
     }, { default: {}, additionalProperties: retrieverEntry }),
     fusion: Type.Object({
       strategy: fixed("rrf"),

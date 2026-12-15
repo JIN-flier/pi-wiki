@@ -26,6 +26,11 @@ retrieval:
     wiki:
       enabled: true
       top_k: 20
+    vector:
+      mode: off
+      profile: default
+      top_k: 3
+      timeout_ms: 30000
   fusion:
     strategy: rrf
     rrf_k: 60

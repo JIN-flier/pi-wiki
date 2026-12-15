@@ -18,6 +18,7 @@ export interface IndexDocument {
 export interface IndexStatus {
   documents: number;
   rebuiltAt: string;
+  vectorError?: string;
 }
 
 export interface Indexer {

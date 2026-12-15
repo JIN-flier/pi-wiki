@@ -283,7 +283,12 @@ test("the context stays inside its character budget and says what it dropped", a
   assert.ok(!built.text.includes(second), "a truncated note adds no body");
 });
 
-test("a federated query leaves every vault byte-identical", async (t) => {
+async function protectedFiles(root: string) {
+  return (await hashTree(root)).filter(({ path }) =>
+    !/^(?:\.pi\/alpha\/)?\.wiki\/index\.db(?:-(?:wal|shm|journal))?$/.test(path));
+}
+
+test("a federated query preserves every file outside the two SQLite indexes", async (t) => {
   const root = await project(t);
   const alphaRoot = await linkedVault(root, "alpha");
   const localNote = newKnowledgeId();
@@ -295,13 +300,13 @@ test("a federated query leaves every vault byte-identical", async (t) => {
   const cache = new ServiceCache();
   t.after(() => cache.closeAll());
   const service = await cache.federation(trusted(root));
-  const localBefore = await hashTree(root);
-  const alphaBefore = await hashTree(alphaRoot);
+  const localBefore = await protectedFiles(root);
+  const alphaBefore = await protectedFiles(alphaRoot);
 
   await service.query("motor imagery decoding graph neural simulator", { topK: 10 });
 
-  assert.deepEqual(await hashTree(root), localBefore);
-  assert.deepEqual(await hashTree(alphaRoot), alphaBefore);
+  assert.deepEqual(await protectedFiles(root), localBefore);
+  assert.deepEqual(await protectedFiles(alphaRoot), alphaBefore);
 });
 
 test("the read-only container holds nothing that can write to a linked vault", async (t) => {

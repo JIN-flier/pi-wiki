@@ -9,6 +9,7 @@ import type { RetrievalHit, RetrievalOptions } from "../../domain/retrieval.ts";
 import type { KnowledgeEntity } from "../../domain/knowledge.ts";
 import type { SourceEntity } from "../../domain/source.ts";
 import type { Retriever } from "../../ports/retriever.ts";
+import { queryTerms } from "./text-analyzer.ts";
 import type { VaultReader } from "../../ports/vault-repository.ts";
 
 export interface WikiRetrieverOptions {
@@ -34,7 +35,7 @@ export class WikiRetriever implements Retriever {
 
   async search(query: string, options: RetrievalOptions = {}): Promise<RetrievalHit[]> {
     const snapshot = await this.vault.snapshot();
-    const tokens = tokenize(query);
+    const tokens = queryTerms(query);
     if (tokens.length === 0) return [];
 
     const library = this.options.library ?? "local";
@@ -100,13 +101,6 @@ export class WikiRetriever implements Retriever {
 
     return ranked;
   }
-}
-
-function tokenize(query: string): string[] {
-  return query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}_-]+/u)
-    .filter((token) => token.length > 1);
 }
 
 function matchScore(note: KnowledgeEntity, tokens: string[]): number {
