@@ -14,7 +14,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { Capability } from "./contract.ts";
 
 /** Reported in `initialize`, and nothing else depends on it. */
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.2.0";
 
 /** `--project <dir>`, defaulting to the directory the client started us in. */
 export function projectFromArgs(argv: string[]): string {
