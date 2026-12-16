@@ -188,8 +188,8 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_search",
     label: "Wiki Search",
     description:
-      "Hybrid search over published knowledge and sources (BM25 + wiki relation walk, fused with RRF). Use it to find notes that already cover a subject before creating a new one.",
-    promptSnippet: "wiki_search finds existing knowledge and sources before extracting new notes",
+      "Hybrid search over published knowledge and sources (BM25 + wiki relation walk, fused with RRF). Use it to find evidence for answering user questions, or find existing notes before creating a new one.",
+    promptSnippet: "wiki_search finds published knowledge and sources for answering user questions and checking existing notes before creating new ones.",
     parameters: Type.Object({
       query: Type.String({ description: "Topic or keywords" }),
       top_k: Type.Optional(Type.Number({ description: "How many fused hits to return" })),

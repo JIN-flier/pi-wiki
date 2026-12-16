@@ -61,10 +61,21 @@ async function handle(
       [
         `Question: ${parsed.question}`,
         ...warnings,
-        warnings.length > 0
-          ? "Explain why retrieval was incomplete. Do not infer that the wiki lacks relevant material."
-          : "Retrieval returned no knowledge or source. Tell the user what would need to be ingested.",
-        "Do not answer from general knowledge.",
+        ...(warnings.length > 0
+          ? [
+              "Initial retrieval was incomplete.",
+              "Use wiki_search to look for relevant material, and wiki_read to inspect relevant results.",
+              "Answer using any supporting evidence found, and explain retrieval limitations that affect the answer.",
+              "Do not answer from general knowledge.",
+              "If no supporting evidence can be obtained, explain what information is missing.",
+            ]
+          : [
+              "Initial retrieval returned no knowledge or sources.",
+              "Use wiki_search with alternative keywords or narrower subquestions to find relevant material.",
+              "Use wiki_read to inspect relevant results before answering.",
+              "No hits does not mean no relevant material.",
+              "Answer using evidence from these tools. Do not answer from general knowledge.",
+            ]),
       ].join("\n"),
     );
     return;
@@ -86,10 +97,12 @@ async function handle(
       result.context.text,
       ...warnings,
       ``,
-      `Answer from the context above.`,
+      `Answer using the retrieved context and any additional evidence obtained through wiki_search and wiki_read.`,
+      `If the retrieved context is insufficient to answer the question, use wiki_search to find additional relevant material and wiki_read to inspect relevant results.`,
       ...citation,
-      `Prefer structured knowledge over source prose and say which knowledge note answers the question.`,
-      `If the context does not support an answer, say exactly what is missing instead of filling the gap.`,
+      `Prefer structured knowledge over source prose when both support the claim.`,
+      `If the available evidence supports only part of the answer, answer that part and state what remains unsupported.`,
+      `Do not fill unsupported gaps with general knowledge.`,
     ].join("\n"),
   );
 }
