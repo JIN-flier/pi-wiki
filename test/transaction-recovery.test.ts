@@ -30,10 +30,10 @@ async function prepare(t: TestContext, keep = false) {
       originalFile: run.input_original_name,
       sha256: run.input_sha256,
     }),
-  });
+  }, id);
   const index = join(root, "index.md");
   await writeFile(index, before);
-  await ingest.stage({ kind: "index", action: "update", content: "after\n" });
+  await ingest.stage({ kind: "index", action: "update", content: "after\n" }, id);
   const workspace = await services.openWorkspace(id);
   assert.ok(workspace);
   const staged = join(workspace.runDir, note.staged_path);

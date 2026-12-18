@@ -6,7 +6,7 @@
  * Nothing is published that staged lint has not approved, and no inbox file is
  * ever deleted or moved: the manifest and the ledger decide what is done.
  */
-import { stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   INDEX_DOC_PATH,
@@ -22,6 +22,7 @@ import {
   uuidv7,
 } from "../domain/identity.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
+import { WikiError } from "../domain/errors.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { fileDigest, sha256Document, sha256File, sha256Text } from "../adapters/validation/hash.ts";
 import { parseMarkdown } from "../adapters/validation/frontmatter.ts";
@@ -42,6 +43,8 @@ import type { CommitJournal, JournalError, JournalFile, JournalStep, Transaction
 import type { VaultRepository } from "../ports/vault-repository.ts";
 
 export interface IngestConfig {
+  /** Directory for small committed-run markers used for idempotent commit retries. */
+  committedDir?: string;
   schemaVersion: number;
   maxLintRetries: number;
   maxAttempts: number;
@@ -107,7 +110,6 @@ const OPEN_STATUSES: IngestState["status"][] = [
 ];
 
 export class IngestService {
-  private activeRunId?: string;
   /**
    * Hash per inbox file, kept while size and mtime are unchanged. `commit`
    * re-hashes the input before publishing, so a stale entry here can only
@@ -173,6 +175,9 @@ export class IngestService {
       if (!workspace) continue;
       const state = await workspace.readState();
       if (!OPEN_STATUSES.includes(state.status)) continue;
+      // Validate the run's change manifest while planning; a damaged staging
+      // area is reported instead of being silently replaced.
+      await workspace.listChanges();
       openRuns.push({ run_id: state.run_id, input_sha256: state.input_sha256 });
     }
 
@@ -195,16 +200,6 @@ export class IngestService {
 
     const input = plan.next.path;
     const sha = plan.next.sha256;
-    for (const verdict of plan.verdicts) {
-      // One run per file, always: a run left open by a crash is dropped first.
-      if (verdict.kind !== "stale-run" || verdict.sha256 !== sha) continue;
-      const stale = await this.openWorkspace(verdict.run_id);
-      if (stale) {
-        await stale.listChanges();
-        await this.discardWorkspace(stale);
-      }
-    }
-
     const now = new Date().toISOString();
     const state: IngestState = {
       run_id: uuidv7(),
@@ -218,7 +213,6 @@ export class IngestService {
       lint_rounds: 0,
     };
     await this.createWorkspace(state);
-    this.activeRunId = state.run_id;
     return {
       kind: "prepared",
       run_id: state.run_id,
@@ -231,7 +225,7 @@ export class IngestService {
   }
 
   /** Write one candidate Markdown file into the run's staging area. */
-  async stage(request: StageRequest, runId?: string): Promise<StagedChange> {
+  async stage(request: StageRequest, runId: string): Promise<StagedChange> {
     const { workspace, state } = await this.loadRun(runId);
     if (!OPEN_STATUSES.includes(state.status)) {
       throw new Error(`run ${state.run_id} is ${state.status}; its staging area is closed`);
@@ -268,7 +262,7 @@ export class IngestService {
     return change;
   }
 
-  async listStage(runId?: string): Promise<{
+  async listStage(runId: string): Promise<{
     run_id: string;
     status: IngestState["status"];
     changes: StagedChange[];
@@ -286,7 +280,7 @@ export class IngestService {
    */
   async allocateKnowledgeId(
     type: KnowledgeType,
-    runId?: string,
+    runId: string,
     slug?: string,
   ): Promise<{ id: string; target?: string }> {
     const { workspace, state } = await this.loadRun(runId);
@@ -301,24 +295,33 @@ export class IngestService {
     return readable ? { id, target: knowledgePath(type, id, readable) } : { id };
   }
 
-  async readStage(stagedPath: string, runId?: string): Promise<string | null> {
+  async readStage(stagedPath: string, runId: string): Promise<string | null> {
     const { workspace } = await this.loadRun(runId);
     return workspace.readCandidate(stagedPath);
   }
 
-  async readCandidateByTarget(target: string, runId?: string): Promise<string | null> {
+  async readCandidateByTarget(target: string, runId: string): Promise<string | null> {
     const { workspace } = await this.loadRun(runId);
     return workspace.readCandidateByTarget(target);
   }
 
-  async lint(runId?: string, target?: string[]): Promise<LintReport> {
+  async lint(runId: string, target?: string[]): Promise<LintReport> {
     const { state } = await this.loadRun(runId);
     return this.lintService.lint({ scope: "staged", runId: state.run_id, target });
   }
 
   /** Validate then publish. Refuses on any lint error or a changed input. */
-  async commit(runId?: string): Promise<CommitResult> {
-    const { workspace, state } = await this.loadRun(runId);
+  async commit(runId: string): Promise<CommitResult> {
+    let loaded: { workspace: IngestWorkspace; state: IngestState };
+    try {
+      loaded = await this.loadRun(runId);
+    } catch (error) {
+      if (error instanceof WikiError && error.code === "RUN_NOT_FOUND" && await this.wasCommitted(runId)) {
+        return { ok: true, run_id: runId, status: "committed", published: [], index_synced: true };
+      }
+      throw error;
+    }
+    const { workspace, state } = loaded;
     if (state.status === "committed" || state.status === "index_pending") {
       return {
         ok: true,
@@ -521,7 +524,7 @@ export class IngestService {
   }
 
   /** Discard the staging workspace of an unpublished run. */
-  async abandon(runId?: string): Promise<{ run_id: string; abandoned: boolean }> {
+  async abandon(runId: string): Promise<{ run_id: string; abandoned: boolean }> {
     const { workspace, state } = await this.loadRun(runId);
     if (state.status === "committing" || state.status === "index_pending") {
       throw new Error(`run ${state.run_id} is mid-commit; recover it instead of abandoning it`);
@@ -530,7 +533,7 @@ export class IngestService {
     return { run_id: state.run_id, abandoned: true };
   }
 
-  async status(runId?: string): Promise<IngestState> {
+  async status(runId: string): Promise<IngestState> {
     const { state } = await this.loadRun(runId);
     return state;
   }
@@ -683,9 +686,34 @@ export class IngestService {
     journal.status = "committed";
     journal.updated_at = new Date().toISOString();
     await this.journal.save(journal);
+    await this.recordCommitted(journal.run_id);
     await workspace?.cleanup();
     if (!this.config.keepTransactions) await this.journal.retire(journal.run_id);
     return true;
+  }
+
+  private async recordCommitted(runId: string): Promise<void> {
+    if (!this.config.committedDir) return;
+    try {
+      await mkdir(this.config.committedDir, { recursive: true });
+      await writeFile(
+        join(this.config.committedDir, `${runId}.json`),
+        `${JSON.stringify({ run_id: runId, status: "committed", committed_at: new Date().toISOString() })}\n`,
+        { encoding: "utf8", flag: "wx" },
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+
+  private async wasCommitted(runId: string): Promise<boolean> {
+    if (!this.config.committedDir) return false;
+    try {
+      const parsed = JSON.parse(await readFile(join(this.config.committedDir, `${runId}.json`), "utf8")) as { run_id?: string; status?: string };
+      return parsed.run_id === runId && parsed.status === "committed";
+    } catch {
+      return false;
+    }
   }
 
   private async resolveTarget(
@@ -755,19 +783,13 @@ export class IngestService {
     throw new Error(`cannot find published knowledge ${id}`);
   }
 
-  private async loadRun(runId?: string): Promise<{ workspace: IngestWorkspace; state: IngestState }> {
-    const id = await this.resolveRunId(runId);
-    const workspace = await this.openWorkspace(id);
-    if (!workspace) throw new Error(`unknown ingest run: ${id}`);
+  private async loadRun(runId: string): Promise<{ workspace: IngestWorkspace; state: IngestState }> {
+    if (typeof runId !== "string" || runId.trim().length === 0) {
+      throw new WikiError("RUN_NOT_FOUND", "run_id is required; Core does not remember or guess a current run");
+    }
+    const workspace = await this.openWorkspace(runId);
+    if (!workspace) throw new WikiError("RUN_NOT_FOUND", `unknown ingest run for this vault: ${runId}`);
     return { workspace, state: await workspace.readState() };
-  }
-
-  private async resolveRunId(runId?: string): Promise<string> {
-    if (runId) return runId;
-    if (this.activeRunId) return this.activeRunId;
-    const newest = (await this.listRuns()).at(-1);
-    if (!newest) throw new Error("no ingest run is open; start one with /wiki-ingest");
-    return newest;
   }
 
   /**

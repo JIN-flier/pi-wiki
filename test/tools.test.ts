@@ -1,30 +1,53 @@
 import assert from "node:assert/strict";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
-import { ServiceCache } from "../core/bootstrap/create-services.ts";
+import { createWikiCore } from "../core/application/core.ts";
 import { registerIngestCommand } from "../commands/wiki-ingest.ts";
 import { registerQueryCommand } from "../commands/wiki-query.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
 import { registerLintTool } from "../tools/wiki-lint.ts";
-import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts";
-import { commandContext, fakePi, toolContext } from "./helpers/pi.ts";
 import { registerInitCommand } from "../commands/wiki-init.ts";
+import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
+import { commandContext, fakePi, toolContext } from "./helpers/pi.ts";
+import { makeHome, writeRegistry } from "./helpers/core.ts";
+import type { TestContext } from "node:test";
+
+const LABEL = "test-vault";
+
+async function setup(t: TestContext) {
+  const home = await makeHome(t);
+  await writeRegistry(home, {});
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  const init = await core.init({
+    vault_label: LABEL,
+    vault_path: "knowledge",
+    project: { root: project },
+    source: "pi",
+  });
+  const { pi, tools, commands, sent } = fakePi();
+  registerIngestCommand(pi as never, core);
+  registerInitCommand(pi as never, core);
+  registerQueryCommand(pi as never, core);
+  registerLintTool(pi as never, core);
+  registerStagingTools(pi as never, core);
+  return { home, project, root: init.vault_root, core, pi, tools, commands, sent };
+}
+
+function field(text: string, name: string): string {
+  const match = new RegExp(`^${name}: (.+)$`, "m").exec(text);
+  assert.ok(match, `missing ${name} in:\n${text}`);
+  return match[1]!;
+}
 
 test("commands and tools register, and the ingest path works through the tool layer", async (t) => {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
-
-  const { pi, tools, commands, sent } = fakePi();
-  registerIngestCommand(pi as never, cache);
-  registerInitCommand(pi as never);
-  registerQueryCommand(pi as never, cache);
-  registerLintTool(pi as never, cache);
-  registerStagingTools(pi as never, cache);
-
-  assert.deepEqual([...commands.keys()].sort(), ["wiki-ingest", "wiki-init", "wiki-query"]);
+  const world = await setup(t);
+  assert.deepEqual([...world.commands.keys()].sort(), ["wiki-ingest", "wiki-init", "wiki-query"]);
   assert.deepEqual(
-    [...tools.keys()].sort(),
+    [...world.tools.keys()].sort(),
     [
       "wiki_abandon",
       "wiki_allocate_id",
@@ -40,49 +63,52 @@ test("commands and tools register, and the ingest path works through the tool la
     ],
   );
 
-  await vault.writeInbox("tool.md", "# Tool document\n\nBody text about retrieval.\n");
-  const ingest = commands.get("wiki-ingest");
+  await mkdir(join(world.root, "inbox"), { recursive: true });
+  await writeFile(join(world.root, "inbox", "tool.md"), "# Tool document\n\nBody text about retrieval.\n");
+  const ingest = world.commands.get("wiki-ingest");
   assert.ok(ingest);
-  await ingest.handler("", commandContext(vault.root));
+  await ingest.handler("", commandContext(world.project));
 
-  const kickoff = sent[0] ?? "";
+  const kickoff = world.sent[0] ?? "";
+  assert.match(kickoff, new RegExp(`vault_label: ${LABEL}`));
   assert.match(kickoff, /run_id: /);
   assert.match(kickoff, /sha256: /);
   assert.match(kickoff, /skills\/wiki-ingest\/SKILL\.md/);
+  const runId = field(kickoff, "run_id");
+  const sourceId = field(kickoff, "source_id");
+  const sha256 = field(kickoff, "sha256");
+  const originalFile = field(kickoff, "original_file");
 
-  const state = await vault.services.ingestService.status();
-  const sourceId = state.source_id;
-
-  const write = tools.get("wiki_stage_write");
+  const write = world.tools.get("wiki_stage_write");
   assert.ok(write);
+  const ctx = toolContext(world.project);
   const source = await write.execute(
     "1",
     {
+      vault_label: LABEL,
+      run_id: runId,
       kind: "source",
       action: "create",
-      content: sourceMarkdown({
-        id: sourceId,
-        sha256: state.input_sha256,
-        originalFile: state.input_original_name,
-      }),
+      content: sourceMarkdown({ id: sourceId, sha256, originalFile }),
     },
     undefined,
     undefined,
-    toolContext(vault.root),
+    ctx,
   );
-
   assert.ok(source.content[0]?.text.includes(`id: ${sourceId}`));
 
-  const allocated = await tools
+  const allocated = await world.tools
     .get("wiki_allocate_id")
-    ?.execute("2", { type: "concept" }, undefined, undefined, toolContext(vault.root));
+    ?.execute("2", { vault_label: LABEL, run_id: runId, type: "concept" }, undefined, undefined, ctx);
   const noteId = /id: (kn-[0-9a-f-]{36})/.exec(allocated?.content[0]?.text ?? "")?.[1];
   assert.ok(noteId, allocated?.content[0]?.text);
-
   assert.match(allocated?.content[0]?.text ?? "", /target: decided when you write/);
+
   const note = await write.execute(
     "3",
     {
+      vault_label: LABEL,
+      run_id: runId,
       kind: "knowledge",
       action: "create",
       type: "concept",
@@ -96,106 +122,123 @@ test("commands and tools register, and the ingest path works through the tool la
     },
     undefined,
     undefined,
-    toolContext(vault.root),
+    ctx,
   );
-
   assert.ok(note.content[0]?.text.includes(`id: ${noteId}`));
-  for (const [params, path] of [
-    [{ kind: "map", target: "AI", content: "# AI" }, "maps/AI.md"],
-    [{ kind: "index", content: "# Topics" }, "index.md"],
+
+  for (const [params, path, action] of [
+    [{ kind: "map", target: "AI", content: "# AI" }, "maps/AI.md", "create"],
+    [{ kind: "index", content: "# Topics" }, "index.md", "update"],
   ] as const) {
-    assert.equal(
-      (await write.execute("nav", params, undefined, undefined, toolContext(vault.root))).content[0]?.text,
-      `staged create ${path}\nstaged_path: changes/${path}`,
+    const staged: { content: Array<{ text?: string }> } = await write.execute(
+      "nav",
+      { vault_label: LABEL, run_id: runId, action, ...params },
+      undefined,
+      undefined,
+      ctx,
     );
+    assert.equal(staged.content[0]?.text, `staged ${action} ${path}\nstaged_path: changes/${path}`);
   }
 
-  const list = await tools
+  const list = await world.tools
     .get("wiki_stage_list")
-    ?.execute("4", {}, undefined, undefined, toolContext(vault.root));
+    ?.execute("4", { vault_label: LABEL, run_id: runId }, undefined, undefined, ctx);
   assert.match(list?.content[0]?.text ?? "", /create source/);
 
-  const lint = await tools.get("wiki_lint")?.execute(
+  const lint = await world.tools.get("wiki_lint")?.execute(
     "5",
-    { scope: "staged" },
+    { vault_label: LABEL, run_id: runId, scope: "staged" },
     undefined,
     undefined,
-    toolContext(vault.root),
+    ctx,
   );
   assert.match(lint?.content[0]?.text ?? "", /^PASS staged/);
 
-  const commit = await tools
+  const commit = await world.tools
     .get("wiki_commit")
-    ?.execute("6", {}, undefined, undefined, toolContext(vault.root));
+    ?.execute("6", { vault_label: LABEL, run_id: runId }, undefined, undefined, ctx);
   assert.match(commit?.content[0]?.text ?? "", /committed run/);
 
-  const snapshot = await vault.services.vault.snapshot();
-  assert.equal(snapshot.sources.length, 1);
-  assert.equal(snapshot.knowledge.length, 1);
+  const snapshot = await world.core.search({ vault_label: LABEL, query: "Tool Retrieval", project: { root: world.project } });
+  assert.equal(snapshot.hits.length > 0, true);
+  assert.equal(snapshot.hits[0]?.library, LABEL);
 
-  const query = commands.get("wiki-query");
+  const query = world.commands.get("wiki-query");
   assert.ok(query);
-  await query.handler("Tool Retrieval --top-k 5", commandContext(vault.root));
-  const answerPrompt = sent[1] ?? "";
+  await query.handler("Tool Retrieval --top-k 5", commandContext(world.project));
+  const answerPrompt = world.sent[1] ?? "";
   assert.match(answerPrompt, /Retrieved Knowledge:/);
   assert.ok(answerPrompt.includes(noteId), answerPrompt.slice(0, 400));
+  assert.ok(answerPrompt.includes(LABEL), answerPrompt.slice(0, 400));
 });
 
 test("a /wiki-ingest run with nothing new sends no message", async (t) => {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
-
-  const { pi, commands, sent } = fakePi();
-  registerIngestCommand(pi as never, cache);
-
-  await commands.get("wiki-ingest")?.handler("", commandContext(vault.root));
-  assert.equal(sent.length, 0);
-  assert.deepEqual(await vault.services.listRuns(), []);
+  const world = await setup(t);
+  await world.commands.get("wiki-ingest")?.handler("", commandContext(world.project));
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual((await readdir(join(world.root, "inbox"))).filter((name) => !name.startsWith(".")), []);
 });
 
 test("wiki_commit refuses through the tool when lint fails", async (t) => {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
+  const world = await setup(t);
+  await mkdir(join(world.root, "inbox"), { recursive: true });
+  await writeFile(join(world.root, "inbox", "bad.md"), "# Bad\n");
+  await world.commands.get("wiki-ingest")?.handler("", commandContext(world.project));
+  const kickoff = world.sent[0] ?? "";
+  const runId = field(kickoff, "run_id");
+  const sourceId = field(kickoff, "source_id");
+  const originalFile = field(kickoff, "original_file");
+  const ctx = toolContext(world.project);
 
-  const { pi, tools, commands } = fakePi();
-  registerIngestCommand(pi as never, cache);
-  registerStagingTools(pi as never, cache);
-
-  await vault.writeInbox("bad.md", "# Bad\n");
-  await commands.get("wiki-ingest")?.handler("", commandContext(vault.root));
-  const state = await vault.services.ingestService.status();
-
-  await tools.get("wiki_stage_write")?.execute(
+  await world.tools.get("wiki_stage_write")?.execute(
     "1",
     {
+      vault_label: LABEL,
+      run_id: runId,
       kind: "source",
       action: "create",
       content: sourceMarkdown({
-        id: state.source_id,
+        id: sourceId,
         sha256: "1".repeat(64),
-        originalFile: state.input_original_name,
+        originalFile,
       }),
     },
     undefined,
     undefined,
-    toolContext(vault.root),
+    ctx,
   );
 
   await assert.rejects(
     async () =>
-      tools.get("wiki_commit")?.execute("2", {}, undefined, undefined, toolContext(vault.root)),
+      world.tools
+        .get("wiki_commit")
+        ?.execute("2", { vault_label: LABEL, run_id: runId }, undefined, undefined, ctx),
     /commit refused/,
   );
-  assert.equal((await vault.services.vault.snapshot()).sources.length, 0);
+  assert.deepEqual((await readdir(join(world.root, "sources"))).filter((name) => !name.startsWith(".")), []);
 
-  const abandoned = await tools
+  const abandoned = await world.tools
     .get("wiki_abandon")
-    ?.execute("3", {}, undefined, undefined, toolContext(vault.root));
+    ?.execute("3", { vault_label: LABEL, run_id: runId }, undefined, undefined, ctx);
   assert.match(abandoned?.content[0]?.text ?? "", /abandoned run/);
-  assert.deepEqual(await vault.services.listRuns(), []);
-  assert.equal((await vault.services.vault.listInbox()).length, 1);
+  await assert.rejects(
+    world.core.stageList({ vault_label: LABEL, run_id: runId, project: { root: world.project } }),
+    /unknown ingest run/,
+  );
+  assert.deepEqual((await readdir(join(world.root, "inbox"))).filter((name) => !name.startsWith(".")), ["bad.md"]);
+});
+
+test("run-scoped tools reject a missing run_id instead of guessing the newest run", async (t) => {
+  const world = await setup(t);
+  await mkdir(join(world.root, "inbox"), { recursive: true });
+  await writeFile(join(world.root, "inbox", "one.md"), "# One\n");
+  await world.commands.get("wiki-ingest")?.handler("", commandContext(world.project));
+  assert.ok(world.sent[0]);
+  await assert.rejects(
+    async () =>
+      world.tools
+        .get("wiki_commit")
+        ?.execute("1", { vault_label: LABEL }, undefined, undefined, toolContext(world.project)),
+    /run_id/i,
+  );
 });

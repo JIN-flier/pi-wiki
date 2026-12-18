@@ -1,9 +1,12 @@
 /**
- * Composition root. This is the only place that knows which concrete adapter
- * implements which port, for a vault this process owns and may write to.
+ * Internal composition root for one writable vault.
+ *
+ * This module is imported by Core only. Adapters (Pi tools, commands, MCP,
+ * scripts) receive the business interface in `core/application/core.ts` and
+ * never obtain a writable container, MarkdownVault, manifest, ledger, journal
+ * or indexer.
  */
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MarkdownVault } from "../adapters/markdown/markdown-vault.ts";
 import { StagingWorkspace } from "../adapters/markdown/staging-workspace.ts";
 import { ManifestJson } from "../adapters/manifest/manifest-json.ts";
@@ -18,15 +21,14 @@ import { ContextBuilder } from "../application/context-builder.ts";
 import { publishedVault } from "../application/read-published.ts";
 import { QueryService } from "../application/query-service.ts";
 import { VaultEntityResolver } from "../adapters/markdown/vault-entity-resolver.ts";
-import type { FederatedQueryService } from "../application/federated-query-service.ts";
 import { createRetrieval } from "./create-query-container.ts";
-import { QueryCache } from "./query-cache.ts";
+import { assertConfinedAbsoluteSync } from "./paths.ts";
 import { loadConfig, type WikiConfig } from "./config.ts";
-import { resolveLibraries, resolveVaultRoot } from "./libraries.ts";
 import type { IngestState, IngestWorkspace } from "../ports/ingest-workspace.ts";
 
 export interface WikiServices {
   root: string;
+  label: string;
   config: WikiConfig;
   vault: MarkdownVault;
   manifest: ManifestJson;
@@ -43,16 +45,17 @@ export interface WikiServices {
   close(): void;
 }
 
-/** Where a run's staging workspace lives, from the vault's own config. */
 function workspaceDir(root: string, config: WikiConfig): string {
   return join(root, config.paths.staging);
 }
 
 export async function createServices(options: {
-  cwd?: string;
-  root?: string;
-} = {}): Promise<WikiServices> {
-  const root = resolveVaultRoot(options.cwd ?? process.cwd(), options.root);
+  root: string;
+  label?: string;
+  committedDir?: string;
+}): Promise<WikiServices> {
+  const root = options.root;
+  const label = options.label ?? "local";
   const config = await loadConfig(root);
   const schemas = await loadSchemas();
 
@@ -62,12 +65,22 @@ export async function createServices(options: {
   const ledger = new IngestLedgerJson(root);
   const indexer = new QmdIndexer(join(root, config.index.database), config.retrieval.retrievers.vector, root);
   const stagingRoot = workspaceDir(root, config);
+  const safeStagingRoot = () => assertConfinedAbsoluteSync(root, stagingRoot, "staging path");
 
   const published = publishedVault(vault);
   const indexService = new IndexService(indexer, published);
-  const openWorkspace = (runId: string) => StagingWorkspace.open(stagingRoot, runId);
-  const createWorkspace = (state: IngestState) => StagingWorkspace.create(stagingRoot, state);
-  const listRuns = () => StagingWorkspace.listRuns(stagingRoot);
+  const openWorkspace = (runId: string) => {
+    safeStagingRoot();
+    return StagingWorkspace.open(stagingRoot, runId);
+  };
+  const createWorkspace = (state: IngestState) => {
+    safeStagingRoot();
+    return StagingWorkspace.create(stagingRoot, state);
+  };
+  const listRuns = () => {
+    safeStagingRoot();
+    return StagingWorkspace.listRuns(stagingRoot);
+  };
 
   const lintService = new LintService(vault, manifest, schemas, openWorkspace);
   const ingestService = new IngestService(
@@ -81,6 +94,7 @@ export async function createServices(options: {
     createWorkspace,
     listRuns,
     {
+      ...(options.committedDir ? { committedDir: options.committedDir } : {}),
       schemaVersion: config.schema.version,
       maxLintRetries: config.ingest.max_lint_retries,
       maxAttempts: config.ingest.max_attempts,
@@ -89,14 +103,15 @@ export async function createServices(options: {
     },
   );
 
-  const retrieval = createRetrieval(config, root, "local", published);
+  const retrieval = createRetrieval(config, root, label, published);
   const queryService = new QueryService(
     retrieval,
-    new ContextBuilder(new VaultEntityResolver("local", published)),
+    new ContextBuilder(new VaultEntityResolver(label, published)),
   );
 
   return {
     root,
+    label,
     config,
     vault,
     manifest,
@@ -114,58 +129,4 @@ export async function createServices(options: {
   };
 }
 
-/**
- * The federation numbers live in a leaf module so the read-only MCP server can
- * use them without importing this file, which owns writers. Re-exported here
- * because a bench and this file both read them by this path.
- */
 export { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION } from "./federation-defaults.ts";
-
-/**
- * One service container per project directory, created on first use so loading
- * the extension never touches the vault.
- *
- * It holds two kinds of container. `get` is the full one a project owns and may
- * write to. `federation` builds read-only containers, one per library, cached by
- * root. Each SDK operation closes its own handle.
- */
-export class ServiceCache {
-  private readonly byRoot = new Map<string, Promise<WikiServices>>();
-  private readonly queries = new QueryCache();
-  private readonly configDirName: string;
-
-  constructor(options: { configDirName?: string } = {}) {
-    this.configDirName = options.configDirName ?? ".pi";
-  }
-
-  get(ctx: Pick<ExtensionContext, "cwd">, root?: string): Promise<WikiServices> {
-    const key = resolveVaultRoot(ctx.cwd, root);
-    let entry = this.byRoot.get(key);
-    if (!entry) {
-      entry = createServices({ cwd: ctx.cwd, root });
-      this.byRoot.set(key, entry);
-      entry.catch(() => {
-        if (this.byRoot.get(key) === entry) this.byRoot.delete(key);
-      });
-    }
-    return entry;
-  }
-
-  async federation(
-    ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
-  ): Promise<FederatedQueryService> {
-    const libraries = await resolveLibraries(ctx.cwd, {
-      configDirName: this.configDirName,
-      trusted: ctx.isProjectTrusted(),
-    });
-    return (await this.queries.open(libraries)).query;
-  }
-
-  closeAll(): void {
-    for (const entry of this.byRoot.values()) {
-      entry.then((services) => services.close()).catch(() => undefined);
-    }
-    this.byRoot.clear();
-    this.queries.closeAll();
-  }
-}

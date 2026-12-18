@@ -1,11 +1,12 @@
 # pi-wiki
 
-A Markdown-first personal knowledge base for Pi. Ingest one document at a time,
-extract structured knowledge, publish it through a recoverable commit, and answer
-questions from hybrid retrieval.
+A Markdown-first personal knowledge base for Pi and MCP clients. Ingest one
+document at a time, extract structured knowledge, publish it through a
+recoverable commit, and answer questions from hybrid retrieval.
 
 Markdown is the only source of truth. The manifest and the SQLite index are
-derived and rebuildable.
+derived and rebuildable. Pi, the local maintenance scripts and the background
+HTTP MCP server all call the same Core business interface.
 
 ## Quick start
 
@@ -13,114 +14,223 @@ derived and rebuildable.
 pi install https://github.com/JIN-flier/pi-wiki.git    # or pi install ./
 ```
 
-In Pi, run `/wiki-init` in a new project. Put documents in `inbox/` and run the following commands.
+Create `~/.pi/pi-wiki.yaml` once (an empty `vaults: {}` registry is valid):
+
+```yaml
+version: 1
+server:
+  port: 43127
+vaults:
+  review-notes:
+    path: /home/flier/work/review/knowledge
+  shared:
+    path: /home/flier/knowledge/shared
+```
+
+In a project, initialise and use a vault by its global label:
 
 ```bash
-/wiki-ingest                      # ingests every new inbox file, one skill turn each
+# in Pi
+/wiki-init review-notes knowledge     # path relative to this project
+/wiki-ingest                          # one managed vault can omit the label
 /wiki-query "How does neural relational inference work?"
 ```
 
-For development, run these commands from the package checkout.
+Project-level `<project>/.pi/pi-wiki.json` contains labels only:
+
+```json
+{
+  "managed-vaults": ["review-notes"],
+  "linked-vaults": ["shared"]
+}
+```
+
+For development, run from the package checkout:
 
 ```bash
-npm test                          # tests over ingest, lint, recovery, retrieval, naming
-npm run lint:vault -- /path/to/vault  # vault-wide deterministic check, exit 1 on errors
-npm run rebuild:index -- /path/to/vault  # rebuild the SQLite index from Markdown
-node scripts/migrate-filenames.ts /path/to/vault --apply   # rename notes to <prefix>-<slug>-<tail>
+npm test                              # unit, Core, HTTP, lock and init tests
+npm run typecheck
+npm run lint:vault -- review-notes    # vault-wide deterministic check, exit 1 on errors
+npm run rebuild:index -- review-notes # rebuild the SQLite index from Markdown
+node scripts/init-vault.ts <label> <path> [--project <dir>]
+node scripts/migrate-config.ts <project-dir> [--draft <dir>]
 ```
 
 Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 (`pi --approve`, or `/trust` once). `pi -e ./index.ts` needs neither.
 
-## Commands
+## Configuration
 
-| Command | What it does |
+### User-level registry (`~/.pi/pi-wiki.yaml`)
+
+- `version` is required and must be the integer `1`.
+- `server` is optional; `server.port` defaults to `43127` and must be an
+  integer from 1 to 65535. The HTTP server always binds `127.0.0.1` and serves
+  `/mcp`.
+- `vaults` maps globally unique stable labels to `{ path }`. An empty mapping is
+  allowed. Labels match lowercase letters, digits, `.`, `_` or `-`, start and
+  end with a letter or digit, and are at most 64 characters.
+- A path may be absolute, start with `~/`, or be relative to the directory of
+  the YAML file. Arbitrary environment variables are not expanded.
+- Unknown fields, duplicate keys, wrong types, invalid labels, and duplicate or
+  nested real vault roots are rejected. Missing config is an error after Core
+  has loaded one; a local init may create it.
+
+Before every operation Core re-reads the registry bytes (not mtime or size),
+validates completely, and swaps an immutable snapshot. An invalid edit keeps the
+last valid snapshot and is reported; init refuses to overwrite an invalid file
+from the stale snapshot. A port change is reported as a restart notice, never
+applied to a running server. Vault path or vault config changes invalidate the
+affected caches, and an operation waiting on a lock re-reads config and target
+before writing.
+
+### Project-level (`<project>/.pi/pi-wiki.json`)
+
+- `managed-vaults`: labels this project may read and maintain.
+- `linked-vaults`: labels this project may query, read published content from,
+  and lint published content only. Linked vaults are never maintained or read
+  for inbox, drafts, staging or transactions.
+- Both arrays preserve order and may be empty. Duplicate labels, the same label
+  in both groups, invalid labels, unknown references, unknown fields and
+  duplicate JSON keys are rejected.
+- A project file never stores paths, so a vault living under the project
+  directory does not become managed by location. A legacy `libraries` file is
+  refused at runtime with a migration hint.
+
+### Vault-level (`.wiki/config.yaml`)
+
+[`.wiki/config.yaml`](template/.wiki/config.yaml) continues to configure
+retrievers, fusion, ingest limits and storage inside the vault. Missing
+settings use defaults in `core/bootstrap/config.ts`. A malformed file or
+unsupported schema version blocks writes. Federated reads report and skip the
+affected vault while healthy vaults still answer.
+
+Keep `vault.root` at `.` and the content directories at `inbox`, `sources`,
+`wiki` and `maps`. You can move `paths.staging`, `paths.transactions` and
+`index.database` within the vault. The caller's `top_k` or `--top-k` overrides
+`retrieval.fused_top_k`.
+
+## Commands and tools
+
+| Pi surface | What it does |
 | --- | --- |
-| `/wiki-init` | Copies the template in place without calling a model. Only `.git/`, `.pi/` and `.agent/` may already exist. It reports other entries and leaves an existing vault untouched. |
-| `/wiki-ingest` | Opens a run for each new inbox file. The skill calls `wiki_ingest_next` until Core reports `done`. |
-| `/wiki-query <question> [--top-k N]` | Fuses search results, builds cited context and asks the agent to answer from it. |
+| `/wiki-init <vault_label> <vault_path>` | Core init with the current project context: creates the vault, updates the global registry and adds the label once to `managed-vaults`. No model call. |
+| `/wiki-ingest [vault_label]` | Opens the next unclaimed inbox run for a managed vault. With several managed vaults the label is required. Returns `vault_label` and `run_id`. |
+| `/wiki-query <question> [--top-k N]` | Fuses search results from every managed and linked label, builds cited context and asks the agent to answer. Results and citations name the source library; the same id with different content in two libraries is reported as ambiguous. |
 
-## Tools
+Pi tools require an explicit `vault_label`; run-scoped tools also require the
+`run_id` Core returned. Tools never accept a vault root path.
 
-| Tool                                  | Purpose                                                                                      |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `wiki_allocate_id`                    | Allocate a knowledge ID. A slug gives a path preview. The first staged write sets the path.  |
-| `wiki_stage_write`                    | Write one candidate into the active staging run                                              |
-| `wiki_stage_read` / `wiki_stage_list` | Read back candidates                                                                         |
-| `wiki_search`                         | Hybrid search over published knowledge, used for merge decisions                             |
-| `wiki_read`                           | Read one published source or knowledge note. If supplied, ID and path must match the same note. |
-| `wiki_lint`                           | Deterministic checks, `scope: staged` or `vault`                                             |
-| `wiki_ingest_next`                    | Open the next new inbox file, or report `done`                                               |
-| `wiki_commit`                         | Re-runs lint, then publishes, updates manifest, syncs index; leaves the inbox file untouched |
-| `wiki_abandon`                        | Discard a run that will not be committed                                                     |
-| `wiki_index`                          | `sync` or `rebuild` the index                                                                |
+| Pi tool | Purpose |
+| --- | --- |
+| `wiki_search` | Hybrid search over one labelled vault's published content |
+| `wiki_read` | Read one published source or knowledge note by id/path in one labeled vault |
+| `wiki_allocate_id` | Allocate a knowledge ID in an explicit run |
+| `wiki_stage_write` | Stage one candidate into an explicit run |
+| `wiki_stage_read` / `wiki_stage_list` | Read back candidates of an explicit run |
+| `wiki_lint` | `scope: staged` (needs `run_id`) or `scope: vault` (needs only `vault_label`); never modifies files |
+| `wiki_ingest_next` | Open the next unclaimed inbox file or report `done`; returns `vault_label` and `run_id` |
+| `wiki_commit` | Re-run lint, then publish, update manifest and sync index; leaves inbox untouched |
+| `wiki_abandon` | Discard a run's unpublished staging |
+| `wiki_index` | `sync` or `rebuild` the rebuilt index of a managed vault |
+
+The MCP server exposes the same business arguments under `wiki_read_*` and
+`wiki_write_*` names; see [mcp/README.md](mcp/README.md).
+
+## Initialisation
+
+Core init is one transaction over the vault directory, the user registry and the
+target project file:
+
+1. Validate the label and path, target directory, both config files and all
+   conflicts before any write. The target may be missing/empty or already a
+   complete valid vault; an incomplete or non-empty directory is refused with
+   its blocking entries. Symlinks in managed/config paths are rejected.
+2. Same label with a different real path, another label on the same real path,
+   nested roots, a linked label being promoted, or an invalid existing config
+   are refused with the files left unchanged.
+3. Replaying the same request is idempotent: an existing valid vault is not
+   recopied, and missing registry or project entries are filled in without
+   rewriting complete ones.
+4. Different labels registering to the same global registry/project file, and
+   the same label racing different paths, are coordinated with config/target
+   locks and re-read after waiting.
+5. A runtime journal records what the attempt created. A failure at template
+   copy, registry write, project write or verification rolls back only contents
+   this attempt created and reports completed/unfinished work and safe retry. A
+   process exit leaves a journal the next init reconciles. Final verification
+   re-reads both configs and proves the new label is immediately usable.
+6. MCP has no project identity, so `wiki_write_init` updates the vault and the
+   user-level registry only and says that no project file was updated. Use Pi or
+   `scripts/init-vault.ts` for project-level init.
+
+Template copy excludes derived runtime state: index, manifest, ledger, staging,
+transactions. Allowed pre-existing tooling entries `.git`, `.pi` and `.agent`
+do not block init and are not touched.
+
+## Migration from the old project file and servers
+
+- Old `.pi/pi-wiki.json` `{ "libraries": [{ "path", "label" }] }` is no longer
+  read. Run `node scripts/migrate-config.ts <project-dir>` for a report that
+  resolves old relative paths against the old JSON directory, lists labels,
+  incompatible labels and conflicts with the registry, and never modifies the
+  project file or infers `managed-vaults`. `--draft <dir>` writes draft files
+  into a separate directory.
+- The old STDIO servers `mcp/serve-read.ts` / `mcp/serve-write.ts`, the
+  `--project` / `--allow-linked` flags and the `PI_WIKI_ROOT` environment
+  fallback are gone. Passing those flags or the environment variable now gives
+  a migration hint.
+- The old single-path form of `scripts/init-vault.ts`, `lint-vault.ts` and
+  `rebuild-index.ts` is replaced by an explicit label (init also takes a path
+  and optional `--project`).
 
 ## Guarantees and how they are enforced
 
-- **Initialisation.** Both `/wiki-init` and `scripts/init-vault.ts` follow the
-  [same directory rules](#commands). For example, a project containing only
-  `.git/` is eligible. Adding `README.md` blocks initialisation. The copy
-  excludes the index, manifest, ledger, staging and transaction data.
+- **Run identity.** `prepareNext` returns `(vault_label, run_id)`. Every
+  run-scoped operation requires both; Core has no active-run memory and no
+  newest-run fallback. A run left open keeps its ID and is not replaced by
+  another `prepareNext`; another inbox file is offered instead.
 - **Staging.** A full run needs exactly one source matching its assigned ID.
   Use a targeted lint check while editing individual files. See the
   [staging examples](skills/wiki-ingest/SKILL.md#staging-examples).
 - **Recovery.** A transaction records file hashes and preserves the first backup
   of each replaced file. Recovery checks the stored original against the input
   hash before using it. When rollback cannot safely restore a file, recovery
-  reports the run and keeps its journal and backups for another attempt.
-  After publication, `index_pending` means the Markdown is available and the
-  next recovery will retry indexing. Set `ingest.keep_transactions: true` to
-  retain completed journals and backups for auditing. By default, the service
-  removes them after a successful sync or rollback.
+  reports the run and keeps its journal and backups for another attempt. After
+  publication, `index_pending` means the Markdown is available and the next
+  recovery will retry indexing. Set `ingest.keep_transactions: true` to retain
+  completed journals and backups for auditing. A repeated commit of a committed
+  run publishes nothing; a committed run refuses staging.
+- **Read-only calls.** Queries, reads and vault lint never trigger content
+  repair, transaction recovery or index rebuild. Search may let QMD update its
+  SQLite cache/journal; that is separate from vault content bytes.
 - **Identity is stable.** Ids are UUIDv7 with `src-` / `kn-` prefixes and never
   derive from titles. File names combine a slug with the ID suffix.
 - **Search index.** The index can lag behind changes to Markdown. Run
-  `npm run rebuild:index -- /path/to/vault` to refresh it. Search checks
-  indexed hits against published notes before returning them.
+  `npm run rebuild:index -- <label>` to refresh it. Search checks indexed hits
+  against published notes before returning them.
 - **Deterministic gate.** `wiki_lint` runs no model, writes nothing, and reports
   `code`, `file`, `field`, `message`, `suggestion`. Commit refuses on any error.
 - **Bounded retrieval.** The wiki retriever caps depth and node count; RRF merges
   ranks from BM25, Wiki and optional [multilingual vectors](RETRIEVAL.md).
+- **Concurrency.** Cross-process locks live in `~/.pi/pi-wiki/locks`, keyed by
+  canonical vault/config/target paths and held only for one operation. Different
+  vaults run in parallel; locks are reclaimed from dead holders by pid proof,
+  never by timeout. Path checks reject symlink escapes for content, index,
+  staging, transactions, manifest, ledger and config writes.
+- **MCP trust.** MCP does not authenticate a project and does not enforce the
+  managed/linked split; the client Wiki Skill follows it by convention. Any
+  client that can reach the endpoint can request operations on registered
+  labels or call init.
 
-## Configuration
+## Skill for non-Pi clients
 
-[`.wiki/config.yaml`](template/.wiki/config.yaml) configures retrievers,
-fusion, ingest limits and storage. Missing settings use the defaults in
-`core/bootstrap/config.ts`. A malformed file or unsupported schema version
-blocks writes. Federated reads report and skip the affected vault.
-
-Keep `vault.root` at `.` and the content directories at `inbox`, `sources`,
-`wiki` and `maps`. You can move `paths.staging`, `paths.transactions` and
-`index.database` within the vault. Use separate relative paths outside the
-content directories and avoid dot segments.
-The caller's `top_k` or `--top-k` overrides `retrieval.fused_top_k`.
-
-### Answering from other vaults
-
-`.pi/pi-wiki.json` lists libraries the project may search. Only their owners
-can publish content or maintain their indexes.
-
-```json
-{ "libraries": [{ "path": "../notes", "label": "notes" }] }
-```
-
-- `path` is absolute, or relative to the config file's own directory.
-- `label` is the citation name and the library id inside a prompt
-  (`[[notes:kn-...]]`); it defaults to the folder name.
-- The project's own vault is included whenever it exists. With one library the
-  prompt keeps the plain `[[kn-...]]` form.
-- Search may change the QMD database and its SQLite journals or caches.
-  Search cannot create or rebuild an index, publish notes, or edit vault state
-  outside that database. Missing or incompatible indexes fall back to Wiki.
-  See [migration and model configuration](RETRIEVAL.md).
-- A missing path, a directory that is not a vault, an incompatible schema, a
-  duplicate label and an untrusted project are each reported and skipped; the
-  rest of the answer stands.
-- Pi reads linked libraries only for trusted projects. The standalone
-  [MCP read server](mcp/README.md) defaults to the local vault. Start it with
-  `--allow-linked` to allow the libraries listed by the project.
-- `/wiki-query` fuses every authorised library. `/wiki-ingest`, `/wiki-init` and the
-  `wiki_search` tool stay on the project's own vault.
+[`skills/wiki/SKILL.md`](skills/wiki/SKILL.md) tells a client to read the current
+project config first, choose only declared labels, respect managed/linked
+access by convention, and map Pi tool names to MCP names. Connecting MCP
+exposes tools but does not load the Skill; copy the skill directory into your
+client's skill location or project instructions. [`skills/wiki-ingest/SKILL.md`](skills/wiki-ingest/SKILL.md)
+covers the ingest workflow.
 
 ## Acknowledgments
 

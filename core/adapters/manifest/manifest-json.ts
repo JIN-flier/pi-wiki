@@ -7,6 +7,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-json.ts";
+import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
 import type { ManifestData, ManifestEntry, ManifestRepository } from "../../ports/manifest-repository.ts";
 import type { VaultSnapshot } from "../../ports/vault-repository.ts";
 
@@ -14,13 +15,16 @@ const SCHEMA_VERSION = 1;
 
 export class ManifestJson implements ManifestRepository {
   private readonly file: string;
+  private readonly root: string;
 
   constructor(root: string, fileName = ".wiki/manifest.json") {
+    this.root = root;
     this.file = join(root, fileName);
   }
 
   async load(): Promise<ManifestData> {
     try {
+      assertConfinedAbsoluteSync(this.root, this.file, "manifest path");
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as ManifestData;
       return {
         schema_version: parsed.schema_version ?? SCHEMA_VERSION,
@@ -34,6 +38,7 @@ export class ManifestJson implements ManifestRepository {
   }
 
   async save(data: ManifestData): Promise<void> {
+    assertConfinedAbsoluteSync(this.root, this.file, "manifest path");
     await writeJsonAtomic(this.file, data);
   }
 

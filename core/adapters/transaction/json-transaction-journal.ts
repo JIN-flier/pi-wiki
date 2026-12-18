@@ -3,13 +3,16 @@ import { basename, dirname, join } from "node:path";
 import { isSafeRelativePath, isSourceId, stemBelongsToId } from "../../domain/identity.ts";
 import type { CommitJournal, JournalError, JournalFile, TransactionStore } from "../../ports/transaction-store.ts";
 import { writeJsonAtomic } from "../atomic-json.ts";
+import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
 
 const digest = /^[a-f0-9]{64}$/;
 
 export class JsonTransactionJournal implements TransactionStore {
   private readonly dir: string;
+  private readonly root: string;
 
   constructor(root: string, dirName = ".wiki/transactions") {
+    this.root = root;
     this.dir = join(root, dirName);
   }
 
@@ -19,17 +22,19 @@ export class JsonTransactionJournal implements TransactionStore {
 
   runDir(runId: string): string {
     if (!isSafeRelativePath(runId) || runId.includes("/")) throw new Error(`invalid transaction id: ${runId}`);
-    return join(this.dir, runId);
+    return assertConfinedAbsoluteSync(this.root, join(this.dir, runId), "transaction path");
   }
 
   async begin(journal: CommitJournal): Promise<void> {
+    assertConfinedAbsoluteSync(this.root, this.dir, "transaction path");
     await mkdir(this.dir, { recursive: true });
     await mkdir(this.runDir(journal.run_id));
     await this.save(journal);
   }
 
   async save(journal: CommitJournal): Promise<void> {
-    await writeJsonAtomic(join(this.runDir(journal.run_id), "journal.json"), journal);
+    const dir = this.runDir(journal.run_id);
+    await writeJsonAtomic(assertConfinedAbsoluteSync(this.root, join(dir, "journal.json"), "transaction path"), journal);
   }
 
   async read(runId: string): Promise<CommitJournal | null> {

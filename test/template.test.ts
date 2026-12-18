@@ -1,32 +1,18 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createServices } from "../core/bootstrap/create-services.ts";
 import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
-import { resolveVaultRoot } from "../core/bootstrap/libraries.ts";
 import { initialiseVault } from "../core/application/init-service.ts";
 import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
-
-const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
 
 test("template holds the whole vault and nothing else", async () => {
   const entries = (await readdir(TEMPLATE_ROOT)).sort();
   assert.deepEqual(entries, [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
   assert.ok((await readdir(join(TEMPLATE_ROOT, "wiki"))).includes("concepts"));
   assert.ok((await readdir(join(TEMPLATE_ROOT, ".wiki"))).includes("config.yaml"));
-});
-
-test("root resolution picks a real vault, else the package template inside the package", async (t) => {
-  assert.equal(resolveVaultRoot(PACKAGE_ROOT), TEMPLATE_ROOT);
-  const outside = await mkdtemp(join(tmpdir(), "pi-wiki-outside-"));
-  t.after(() => rm(outside, { recursive: true, force: true }));
-  assert.equal(resolveVaultRoot(outside), outside);
-
-  const explicit = await mkdtemp(join(tmpdir(), "pi-wiki-explicit-"));
-  t.after(() => rm(explicit, { recursive: true, force: true }));
-  assert.equal(resolveVaultRoot(PACKAGE_ROOT, explicit), explicit);
 });
 
 test("a copied template is a working vault: lint passes and an ingest commits", async (t) => {
@@ -55,8 +41,8 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
-  const note = await services.ingestService.allocateKnowledgeId("concept");
+  }, run.run_id);
+  const note = await services.ingestService.allocateKnowledgeId("concept", run.run_id);
   await services.ingestService.stage({
     kind: "knowledge",
     action: "create",
@@ -68,7 +54,7 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
       title: "Copied Vault",
       sourceRefs: [run.source_id],
     }),
-  });
+  }, run.run_id);
   const committed = await services.ingestService.commit(run.run_id);
   assert.equal(committed.ok, true, committed.error);
 

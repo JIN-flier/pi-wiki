@@ -94,7 +94,7 @@ export function isDerivedVaultPath(path: string): boolean {
   );
 }
 
-async function classify(root: string): Promise<Classification> {
+export async function classify(root: string): Promise<Classification> {
   let entries: string[];
   try {
     entries = (await readdir(root)).sort();
@@ -108,7 +108,7 @@ async function classify(root: string): Promise<Classification> {
   return blocking.length === 0 ? { kind: "empty" } : { kind: "occupied", entries: blocking };
 }
 
-async function copyTemplate(source: string, destination: string, prefix = ""): Promise<void> {
+export async function copyTemplate(source: string, destination: string, prefix = ""): Promise<void> {
   const entries = (await readdir(source, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name),
   );

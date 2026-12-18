@@ -1,15 +1,20 @@
 /**
- * `/wiki-ingest` — hand the semantic work to the ingest skill, one new inbox
- * file at a time. Core owns the queue, identity, staging, validation and
- * publication; the skill calls `wiki_ingest_next` to advance the batch.
+ * `/wiki-ingest [vault_label]` — hand the semantic work to the ingest skill,
+ * one new inbox file at a time.
+ *
+ * A project with one managed vault can omit the label; with several, the label
+ * is required. The run identity (vault_label and run_id) is returned by Core
+ * and must be carried by every later tool call.
  */
 import { dirname, join } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import type { ServiceCache } from "../core/bootstrap/create-services.ts";
+import type { WikiCore } from "../core/application/core.ts";
 import type { PreparedRun } from "../core/application/ingest-service.ts";
+import { describeWikiError } from "../core/domain/errors.ts";
+import { projectContextFrom } from "./context.ts";
 
 const SKILL_PATH = join(
   dirname(import.meta.dirname),
@@ -18,74 +23,97 @@ const SKILL_PATH = join(
   "SKILL.md",
 );
 
-export function registerIngestCommand(
-  pi: ExtensionAPI,
-  cache: ServiceCache,
-): void {
+export function registerIngestCommand(pi: ExtensionAPI, core: WikiCore): void {
   pi.registerCommand("wiki-ingest", {
     description:
-      "Ingest every new inbox document into the wiki (staging, lint, recoverable commit)",
-    handler: async (args, ctx) => handle(pi, cache, args, ctx),
+      "Ingest every new inbox document into one managed vault (staging, lint, recoverable commit)",
+    handler: async (args, ctx) => handle(pi, core, args, ctx),
   });
 }
 
 async function handle(
   pi: ExtensionAPI,
-  cache: ServiceCache,
+  core: WikiCore,
   args: string,
   ctx: ExtensionCommandContext,
 ): Promise<void> {
-  // The path argument is gone. Say so instead of silently ingesting something else.
-  if (args.trim()) {
-    notify(
-      ctx,
-      "/wiki-ingest takes no arguments; it works through every new inbox file in order",
-      "warning",
-    );
+  const project = projectContextFrom(ctx);
+  const requested = args.trim();
+  if (requested.split(/\s+/).length > 1) {
+    notify(ctx, "usage: /wiki-ingest [vault_label]", "warning");
     return;
   }
-  const services = await cache.get(ctx);
-  const outcome = await services.ingestService.prepareNext();
+  try {
+    const listing = await core.listLibraries({ project });
+    const managed = listing.libraries.filter((library) => library.access === "managed");
+    let label = requested;
+    if (!label) {
+      if (managed.length === 0) {
+        notify(
+          ctx,
+          "No managed vault in this project. Run /wiki-init <vault_label> <vault_path> first.",
+          "warning",
+        );
+        return;
+      }
+      if (managed.length > 1) {
+        notify(
+          ctx,
+          `Several managed vaults: ${managed.map((library) => library.label).join(", ")}. Use /wiki-ingest <vault_label>.`,
+          "warning",
+        );
+        return;
+      }
+      label = managed[0]!.label;
+    } else if (!managed.some((library) => library.label === label)) {
+      notify(
+        ctx,
+        `"${label}" is not a managed vault of this project${
+          managed.length > 0 ? `; managed: ${managed.map((library) => library.label).join(", ")}` : ""
+        }`,
+        "warning",
+      );
+      return;
+    }
 
-  if (outcome.kind === "empty") {
-    const { already_ingested, quarantined, unreadable } = outcome.plan;
+    const outcome = await core.prepareNext({ vault_label: label, project });
+    if (outcome.kind === "empty") {
+      const { already_ingested, quarantined, unreadable } = outcome.plan;
+      notify(
+        ctx,
+        `Nothing new in ${label} inbox/ (${already_ingested} already ingested, ${quarantined} quarantined, ${unreadable} unreadable)`,
+        unreadable > 0 ? "warning" : "info",
+      );
+      return;
+    }
+
     notify(
       ctx,
-      `Nothing new in inbox/ (${already_ingested} already ingested, ${quarantined} quarantined, ${unreadable} unreadable)`,
-      unreadable > 0 ? "warning" : "info",
+      `Prepared ingest ${outcome.run_id} in ${label} for ${outcome.input_original_name}`,
+      "info",
     );
-    return;
+    await pi.sendUserMessage(kickoff(outcome, label, SKILL_PATH));
+  } catch (error) {
+    notify(ctx, describeWikiError(error), "warning");
   }
-
-  notify(
-    ctx,
-    `Prepared ingest ${outcome.run_id} for ${outcome.input_original_name}`,
-    "info",
-  );
-  await pi.sendUserMessage(
-    kickoff(outcome, services.stagingRoot, services.config.schema.version),
-  );
 }
 
-function kickoff(
-  run: PreparedRun,
-  stagingRoot: string,
-  schemaVersion: number,
-): string {
+function kickoff(run: PreparedRun, label: string, skillPath: string): string {
   return [
     `Ingest prepared by Core. Follow the wiki-ingest skill now.`,
     ``,
-    `Read ${SKILL_PATH} before anything else, then read the input document yourself.`,
+    `Read ${skillPath} before anything else, then read the input document yourself.`,
     ``,
+    `vault_label: ${label}`,
     `run_id: ${run.run_id}`,
     `source_id: ${run.source_id}`,
     `input: ${run.input_path}`,
     `original_file: ${run.input_original_name}`,
     `sha256: ${run.input_sha256}`,
-    `staging: ${join(stagingRoot, `ingest-${run.run_id}`)}`,
-    `schema_version: ${schemaVersion}`,
+    `staging: ingest-${run.run_id}`,
     `remaining: ${run.remaining}`,
     ``,
+    `Carry both vault_label and run_id in every tool call.`,
     `Work only through these tools: wiki_search, wiki_read, wiki_stage_write, wiki_stage_read, wiki_stage_list, wiki_lint, wiki_commit, wiki_ingest_next.`,
     `Do not edit published files, .wiki/manifest.json or .wiki/index.db directly. Do not invent ids.`,
     ``,

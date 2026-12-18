@@ -10,13 +10,24 @@ required.
 1. Stop other writers and back up the vault. Ignore `.wiki/previous-index-*/`
    in existing vaults. If you moved `index.database`, ignore the equivalent
    paths and SQLite sidecars there.
-2. From the package checkout run `npm run rebuild:index -- /path/to/vault`
-   as the owner. The first rebuild or sync saves a recognized legacy index
-   under `previous-index-*/` next to the database. The backup can contain
-   old note text. Protect it like the vault.
-3. Restart Pi or MCP after changing configuration. Repeat for each linked
-   library from its owning project. Search never creates a missing index or
-   upgrades an old one. Wiki can still answer if the database is unavailable.
+2. Register the vault by a globally unique label in `~/.pi/pi-wiki.yaml` and
+   declare it in the project's `.pi/pi-wiki.json` (`managed-vaults` for the
+   owner, `linked-vaults` for other projects). The runtime no longer accepts a
+   raw vault root path.
+3. From the package checkout run `npm run rebuild:index -- <vault_label>` as
+   the owner. The first rebuild or sync saves a recognized legacy index under
+   `previous-index-*/` next to the database. The backup can contain old note
+   text. Protect it like the vault.
+4. Restart Pi or the HTTP MCP server after changing host-level configuration.
+   Repeat rebuild for each vault from its owning project. Search never creates
+   a missing index or upgrades an old one. Wiki can still answer if the database
+   is unavailable.
+
+A vault's config change invalidates its cached container; a registry label
+remap invalidates the old mapping and a waiting operation re-reads config
+before writing. Read-only search/read/lint never triggers transaction recovery,
+content repair or index rebuild; QMD may still update its SQLite cache/journal
+files, which is distinct from vault content bytes.
 
 BM25 and Wiki work without a model. To match another language, add an alias
 such as `aliases: ["transaction rollback"]` to a Chinese note, or
@@ -51,7 +62,7 @@ Change the path and verify the digest independently before loading a model.
 export PI_WIKI_MODEL_PROFILES='{"smoke":{"mode":"local","path":"/models/Qwen3-Embedding-0.6B-Q4_K_M.gguf","sha256":"17c3e3f2eaabc6e321702b4a13680d042e72afc5d602f359f27a670c3e54718c"}}'
 export QMD_LLAMA_GPU=off
 node scripts/lab/check-local-qmd.ts
-npm run rebuild:index -- /path/to/vault
+npm run rebuild:index -- <vault_label>
 ```
 
 The check uses two temporary published notes with no aliases. It blocks
@@ -61,21 +72,23 @@ and closes each store afterwards. The process defaults to
 `QMD_EMBED_PARALLELISM=1` and `QMD_EMBED_CONTEXT_SIZE=512` unless set before
 SDK import. These controls do not guarantee a 1 GiB ceiling.
 
-For remote inference, explicitly authorize the canonical path of each
-library. Use `mode: remote` and `profile: approved` in that library.
-The following example describes the configuration only. Remote inference
-has not been exercised.
+For remote inference, explicitly authorize the canonical path of each vault.
+Use `mode: remote` and `profile: approved` in that vault's config. Selecting a
+`vault_label` never grants remote egress: the host profile must name the real
+canonical path in `vaults` and supply the key through its environment. The
+following example describes the configuration only. Remote inference has not
+been exercised against a network endpoint.
 
 ```sh
 export PI_WIKI_MODEL_PROFILES='{"approved":{"mode":"remote","uri":"https://example.org/v1#model-id","apiKeyEnv":"EMBEDDING_KEY","revision":"1","vaults":["/absolute/path/to/vault"]}}'
 ```
 
-Set `EMBEDDING_KEY` through your host secret manager. This permission lets
-the endpoint receive published titles, tags, aliases, summaries and body
-chunks during indexing, and user questions during search, including questions
-from a linked project. Never grant it to a library whose content or questions
-must stay local. A vault cannot set the endpoint or key. Bump `revision`
-when the deployment changes and rebuild. Restart the host to revoke access.
+Set `EMBEDDING_KEY` through your host secret manager. This permission lets the
+endpoint receive published titles, tags, aliases, summaries and body chunks
+during indexing, and user questions during search, including questions from a
+linked project. Never grant it to a vault whose content or questions must stay
+local. A vault cannot set the endpoint or key. Bump `revision` when the
+deployment changes and rebuild. Restart the host to revoke access.
 
 ## Diagnose and roll back
 

@@ -1,111 +1,157 @@
 # pi-wiki over MCP
 
-Two independent stdio servers over the same core the extension uses. Neither
-adds behaviour: each tool is the extension tool of the same name, and the read
-server answers with the same federated context `/wiki-query` builds.
+One background process serves the Streamable HTTP MCP endpoint over the same
+public Core business interface the Pi extension and maintenance scripts use.
 
 ```sh
-node mcp/serve-read.ts  [--project <dir>] [--allow-linked]
-node mcp/serve-write.ts [--project <dir>]
+node mcp/serve-http.ts
 ```
 
-`--project` defaults to the process working directory, which for an MCP client
-is the project it launched the server in.
+The endpoint is fixed at `http://127.0.0.1:43127/mcp`. Change the port in
+`~/.pi/pi-wiki.yaml` (`server.port`, 1 to 65535) and restart the process.
+The first start requires a valid `~/.pi/pi-wiki.yaml`; an empty `vaults: {}`
+registry is valid. There is no STDIO server, no `--project`, no `--allow-linked`
+and no `PI_WIKI_ROOT`. Passing an old flag or environment variable exits with a
+migration message.
 
-## Read server
+## Configuration
 
-The read server opens the local vault by default. To include linked vaults,
-review `<project>/.pi/pi-wiki.json` and pass `--allow-linked` in the read
-server's arguments. The flag authorizes the list for the life of the process,
-including edits to that file. Without it, the server skips links and reports
-`UNTRUSTED_PROJECT` if the list exists.
+User-level `~/.pi/pi-wiki.yaml`:
 
-The Pi extension uses Pi's project trust for `/wiki-query`. It follows links
-only in trusted projects. The MCP process needs its own flag even when Pi
-starts it. Both paths may update SQLite cache and journal files in the linked
-index. Neither can edit linked content or rebuild a linked index. Remote
-embedding also requires [host authorization](../RETRIEVAL.md).
+```yaml
+version: 1
+server:
+  port: 43127
+vaults:
+  review-notes:
+    path: /home/flier/work/review/knowledge
+  shared:
+    path: /home/flier/knowledge/shared
+```
 
-| Tool | Reads |
-| --- | --- |
-| `wiki_read_search` | Hybrid search across authorized vaults, with answer context |
-| `wiki_read_get` | One published source or knowledge note by id or path, local vault first. Both selectors must match the same note if supplied together. |
+Labels match `[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?`. Paths may be absolute,
+`~/...`, or relative to the YAML file's directory; arbitrary environment
+variables are not expanded. Duplicate or nested real vault roots are rejected.
+Unknown fields, duplicate keys and wrong types are rejected. An invalid edit
+keeps the last valid snapshot in memory and is reported; a running server is
+never rebound to a new port automatically. The server detects content changes
+before every operation by hashing the file bytes, not mtime or size.
 
-Resource `wiki://libraries` is the same list `resolveLibraries` returns:
-`{ local, linked[], issues[] }`. A library that could not be read is named in
-`issues` and the question is still answered from the rest.
-
-## Write server
-
-Owns the vault this project writes to.
-
-| Tool | Effect |
-| --- | --- |
-| `wiki_write_init` | Copy the vault template into an [eligible directory](../README.md) |
-| `wiki_write_ingest_next` | Open the next inbox file as a staging run |
-| `wiki_write_allocate_id` | Reserve a stable knowledge id |
-| `wiki_write_stage_write` | Stage one candidate file |
-| `wiki_write_stage_read` | Read a staged candidate back |
-| `wiki_write_stage_list` | List the run's candidates |
-| `wiki_write_lint` | Check the staged run, or the whole vault |
-| `wiki_write_commit` | Re-lint, then publish the run |
-| `wiki_write_abandon` | Discard a run and its staging directory |
-| `wiki_write_index` | Sync or rebuild the search index |
-
-Ingest is the existing multi-turn session, not a one-shot: `ingest_next` returns
-the run identity, then staging, lint and commit act on `run_id`.
-
-## Client config
-
-Two entries, because the read and the write capability are separate processes.
-Paths are absolute; `--project` is what the server binds to, not the client's
-working directory.
+Client config:
 
 ```json
 {
   "mcpServers": {
     "pi-wiki": {
-      "command": "node",
-      "args": ["/abs/pi-wiki/mcp/serve-read.ts", "--project", "/abs/project"]
-    },
-    "pi-wiki-write": {
-      "command": "node",
-      "args": ["/abs/pi-wiki/mcp/serve-write.ts", "--project", "/abs/project"]
+      "url": "http://127.0.0.1:43127/mcp"
     }
   }
 }
 ```
 
-The example above reads only the local vault. To allow linked vaults, append
-`"--allow-linked"` to the `pi-wiki` argument list.
+## Trust model
 
-`@earendil-works/pi-mcp` names the tools
-`mcp__pi_wiki__wiki_read_search` and `mcp__pi_wiki_write__wiki_write_commit`.
+MCP does not identify a project. It does not use tokens, OAuth, client names,
+Roots, session IDs, the server working directory or directory ownership to
+derive permissions. Any client that can reach the endpoint can directly call
+any registered `vault_label`, including maintenance and index operations, and
+can call `wiki_write_init` to create a vault in any directory allowed by the
+local initialization rules. The `managed-vaults` / `linked-vaults` split in a
+project's `.pi/pi-wiki.json` is followed by the client Wiki Skill; it is not
+enforced by the MCP server. Do not claim that linked vaults are read-only over
+MCP.
 
-## Protocol
+The server still enforces path checks, run ownership, transaction consistency,
+index safety and remote embedding host authorization. An application cannot
+isolate a process running with the same shell user permissions.
 
-Built on `@modelcontextprotocol/server` 2.5.0, whose target is the stateless
-`2026-07-28` revision. That is the supported path, and the one these servers
-speak when a client asks for it.
+## Tools and resource
 
-V1 is untested. An initialize-era client is answered today, and one such client
-completed `listTools` and tool calls during bring-up, but nothing beyond that
-first call is checked. Treat the initialize path as untested, not supported.
+Every tool except `wiki_write_init` requires an explicit `vault_label`. Every
+run-scoped tool requires both `vault_label` and `run_id`.
 
-`node scripts/lab/probe-mcp-stdio.ts` prints what each client shape negotiates.
+| Tool | Arguments / effect |
+| --- | --- |
+| `wiki_read_search` | `vault_label`, `query`, optional `top_k`: hybrid search over published notes and sources of that vault |
+| `wiki_read_get` | `vault_label`, `id` and/or `path`: read one published entity |
+| `wiki_write_init` | `vault_label`, absolute `vault_path`: create/reuse vault + global registry mapping |
+| `wiki_write_ingest_next` | `vault_label`: open the next unclaimed inbox run, returning `vault_label` and `run_id` |
+| `wiki_write_allocate_id` | `vault_label`, `run_id`, `type`, optional `slug` |
+| `wiki_write_stage_write` | `vault_label`, `run_id`, `kind`, optional `action`/`id`/`type`/`target`/`slug`, `content` |
+| `wiki_write_stage_read` | `vault_label`, `run_id`, `target` or `path` |
+| `wiki_write_stage_list` | `vault_label`, `run_id` |
+| `wiki_write_lint` | `vault_label`, `scope` (`staged` needs `run_id`; `vault` does not), optional `target` |
+| `wiki_write_commit` | `vault_label`, `run_id`; repeated commit of a committed run publishes nothing |
+| `wiki_write_abandon` | `vault_label`, `run_id` |
+| `wiki_write_index` | `vault_label`, optional `action` (`sync` or `rebuild`) |
+
+Resource `wiki://libraries` returns the global label list with availability and
+index status, config notices, and an explicit trust note. It does not return a
+project-filtered list because MCP has no project identity.
+
+### Init and project files
+
+`wiki_write_init` accepts `vault_label` and `vault_path` only. Because MCP has
+no project identity, it creates the vault and the user-level registry entry and
+does **not** guess a project directory or update a project config. Its result
+says so (`project_status: no-project-context`). A relative path is rejected; use
+an absolute or `~/...` path. To update a project's `.pi/pi-wiki.json`, use Pi's
+`/wiki-init <vault_label> <vault_path>` or
+`node scripts/init-vault.ts <vault_label> <vault_path> [--project <dir>]`.
+
+Initialisation validates both config files, the target directory and conflicts
+before writing, refuses non-empty or incomplete targets, preserves other vault
+entries and `server`, never promotes a linked label, is idempotent, locks the
+config files and target, journals its three writes and rolls back only what the
+attempt created. A process exit between writes is reconciled by the next init.
+
+## Run identity and reconnect
+
+There is no run-listing tool and no implicit active run. Client and server keep
+no session or run state between HTTP requests. Save `(vault_label, run_id)` from
+`wiki_write_ingest_next`; after a disconnect, use the same pair for stage, lint,
+commit or abandon. A run id belonging to another vault is rejected. If the pair
+is lost, the run cannot be guessed back; ask the operator.
+
+## Protocol and transport
+
+Built on the installed `@modelcontextprotocol/server` 2.5.0 and verified with
+real HTTP clients from `@earendil-works/pi-mcp`:
+
+- a modern `2026-07-28` client gets per-request stateless JSON responses;
+- a legacy `2025-11-25` client uses the stateless fallback and SSE responses;
+- the endpoint is a single `/mcp` URL. Requests are served per request, so two
+  clients can interleave labels and run IDs without tokens or sessions.
+
+Host is checked against loopback hostnames on the listening port, Origin is
+checked when present, request bodies are bounded (4 MiB), unknown paths return
+404 and oversized bodies return 413. Request bodies and sensitive headers are
+never logged. A port already in use fails startup. Shutdown stops accepting new
+requests and waits for in-flight operations to finish; a client disconnect does
+not cancel a publish already handed to Core.
 
 ## Concurrency
 
-Use one writer per vault. A transaction preserves backups and replaces
-each file atomically. It does not lock the vault against another writer.
+Cross-process locks live in `~/.pi/pi-wiki/locks`
+keyed by canonical vault root, config file and target path. They cover one
+operation at a time (claiming, id allocation, staging, commit, abandon,
+recovery, index maintenance and queries) and are not held across an agent
+session. Different vaults run in parallel. Locks are never deleted by timeout:
+a dead holder is detected by pid/process start proof. After waiting for a lock,
+Core re-reads the registry and project config and refuses a target whose label
+was remapped.
+
+## Skill
+
+Connecting this server exposes tools; it does not load a Skill. Copy
+[`skills/wiki/SKILL.md`](../skills/wiki/SKILL.md) into your client's project or
+user skill location so the model reads the project config and respects
+managed/linked access by convention.
 
 ## Probes
 
-Three throwaway checks under `scripts/lab/`, each exiting non-zero on a broken
-guarantee:
-
 ```sh
-node scripts/lab/probe-mcp-imports.ts    # read server imports no writer
-node scripts/lab/probe-mcp-readonly.ts   # a linked vault is byte-identical after reads and writes
-node scripts/lab/probe-mcp-stdio.ts      # real client over stdio, and a run survives its opener
+node scripts/lab/probe-http-client.ts http://127.0.0.1:43127/mcp modern
+node scripts/lab/probe-http-client.ts http://127.0.0.1:43127/mcp auto
+node --test test/http-mcp.test.ts test/lock.test.ts test/init-core.test.ts
 ```

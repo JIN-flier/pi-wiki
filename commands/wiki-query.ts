@@ -1,32 +1,25 @@
 /**
- * `/wiki-query <question> [--top-k N]` — retrieve from every library the
- * project can read, fuse, build context, and let the agent answer with
- * citations. Core never calls the model itself.
- *
- * The command reports what it could not read. A linked vault that is missing,
- * unreadable or from another schema changes the answer, so the user hears about
- * it in the same turn instead of wondering why a note "disappeared".
+ * `/wiki-query <question> [--top-k N]` — retrieve from every managed and linked
+ * library declared by this project, fuse, build context, and let the agent
+ * answer with citations that name their source library.
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { ServiceCache } from "../core/bootstrap/create-services.ts";
-import {
-  NO_LIBRARY_MESSAGE,
-  queryDiagnostics,
-  type FederatedQueryResult,
-} from "../core/application/federated-query-service.ts";
-import { LIBRARIES_FILE } from "../core/bootstrap/libraries.ts";
+import type { WikiCore } from "../core/application/core.ts";
+import { queryDiagnostics } from "../core/application/federated-query-service.ts";
+import { describeWikiError } from "../core/domain/errors.ts";
 import { notify } from "./wiki-ingest.ts";
+import { projectContextFrom } from "./context.ts";
 
-export function registerQueryCommand(pi: ExtensionAPI, cache: ServiceCache): void {
+export function registerQueryCommand(pi: ExtensionAPI, core: WikiCore): void {
   pi.registerCommand("wiki-query", {
     description: "Ask the wiki a question (hybrid retrieval + cited answer)",
-    handler: async (args, ctx) => handle(pi, cache, args, ctx),
+    handler: async (args, ctx) => handle(pi, core, args, ctx),
   });
 }
 
 async function handle(
   pi: ExtensionAPI,
-  cache: ServiceCache,
+  core: WikiCore,
   args: string,
   ctx: ExtensionCommandContext,
 ): Promise<void> {
@@ -36,23 +29,21 @@ async function handle(
     return;
   }
 
-  const service = await cache.federation(ctx);
-  let result: FederatedQueryResult;
+  const project = projectContextFrom(ctx);
+  let result;
   try {
-    result = await service.query(parsed.question, { topK: parsed.topK });
+    result = await core.search({
+      query: parsed.question,
+      ...(parsed.topK !== undefined ? { top_k: parsed.topK } : {}),
+      project,
+    });
   } catch (error) {
-    if (error instanceof Error && error.message === NO_LIBRARY_MESSAGE) {
-      notify(
-        ctx,
-        `No vault to answer from. Run /wiki-init in this project, or list another vault in ${LIBRARIES_FILE}.`,
-        "warning",
-      );
-      return;
-    }
-    throw error;
+    notify(ctx, describeWikiError(error), "warning");
+    return;
   }
 
-  const { warnings, unavailable } = queryDiagnostics(result);
+  const { warnings: reportWarnings, unavailable } = queryDiagnostics(result);
+  const warnings = [...result.notices, ...reportWarnings, ...result.ambiguities];
   if (warnings.length > 0) notify(ctx, warnings.join("\n"), unavailable ? "error" : "warning");
 
   if (result.hits.length === 0) {
@@ -64,7 +55,7 @@ async function handle(
         ...(warnings.length > 0
           ? [
               "Initial retrieval was incomplete.",
-              "Use wiki_search to look for relevant material, and wiki_read to inspect relevant results.",
+              "Use wiki_search (passing vault_label from .pi/pi-wiki.json) to look for relevant material, and wiki_read to inspect relevant results.",
               "Answer using any supporting evidence found, and explain retrieval limitations that affect the answer.",
               "Do not answer from general knowledge.",
               "If no supporting evidence can be obtained, explain what information is missing.",
@@ -81,15 +72,15 @@ async function handle(
     return;
   }
 
-  const answered = result.reports.filter((report) => report.status !== "failed");
-  const example = answered[0]?.library.id ?? "local";
+  const answeredLabels = [...new Set(result.reports.filter((report) => report.status !== "failed").map((report) => report.library.label))];
+  const example = answeredLabels[0] ?? result.labels[0] ?? "local";
   const citation =
-    answered.length >= 2
+    result.labels.length >= 2 || answeredLabels.length >= 2
       ? [
           `Every id above names a library. Cite as [[<library>:<id>]], for example [[${example}:kn-...]] and [[${example}:src-...]].`,
           `Say which library answered, and name the libraries a claim came from.`,
         ]
-      : [`Cite the id of every knowledge note and source you rely on, for example [[kn-...]] and [[src-...]].`];
+      : [`Cite the id of every knowledge note and source you rely on, for example [[kn-...]] and [[src-...]], and name its library (${example}).`];
 
   notify(ctx, `Retrieved ${result.hits.length} entities for the question`, "info");
   await pi.sendUserMessage(

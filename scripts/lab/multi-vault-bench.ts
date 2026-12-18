@@ -290,7 +290,7 @@ async function buildVaults(): Promise<LibraryRef[]> {
       await writeFile(path, noteMarkdown(id, title, blurb), "utf8");
     }
     // Seeding goes through the vault's own container, which is what rebuilds it.
-    const services = await createServices({ root, cwd: root });
+    const services = await createServices({ root });
     await services.indexService.rebuild();
     services.close();
     refs.push({ id: vault.id, label: vault.id, root, origin: "linked" });
@@ -393,7 +393,7 @@ function shares(hits: RetrievalHit[], libraryIds: string[]): Array<{ library: st
 }
 
 async function measureSnapshot(root: string): Promise<number> {
-  const services = await createServices({ root, cwd: root });
+  const services = await createServices({ root });
   try {
     const samples: number[] = [];
     for (let run = 0; run < REPETITIONS; run += 1) {
@@ -435,7 +435,7 @@ async function indexLag(big: QueryContainer): Promise<LagReport> {
   const beforeRebuild = await findById(big, id);
   const dbAfter = (await stat(db)).mtimeMs;
 
-  const services = await createServices({ root, cwd: root });
+  const services = await createServices({ root });
   await services.indexService.rebuild();
   services.close();
   const afterRebuild = await findById(big, id);

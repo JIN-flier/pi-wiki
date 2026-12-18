@@ -3,39 +3,50 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { registerQueryCommand } from "../commands/wiki-query.ts";
+import { createWikiCore } from "../core/application/core.ts";
 import { QmdRetriever } from "../core/adapters/qmd/qmd-retriever.ts";
 import { WikiRetriever } from "../core/adapters/retrieval/wiki-retriever.ts";
-import { ServiceCache } from "../core/bootstrap/create-services.ts";
-import { ReadSide } from "../mcp/federation.ts";
 import { readTools } from "../mcp/tools/read.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
 import { commandContext, fakePi, toolContext } from "./helpers/pi.ts";
-import { knowledgeMarkdown, knowledgePath, makeVault, newKnowledgeId, seedVault } from "./helpers/vault.ts";
+import { knowledgeMarkdown, knowledgePath, newKnowledgeId, seedVault } from "./helpers/vault.ts";
+import { makeHome, makeMinimalVault, tempDir, writeProjectConfig, writeRegistry } from "./helpers/core.ts";
 
 function note(body: string, id = newKnowledgeId()) {
   return {
-    path: knowledgePath("concept", id),
+    path: knowledgePath("concept", id, "narwhal"),
     content: knowledgeMarkdown({ id, title: "Narwhal", type: "concept", sourceRefs: [], body }),
   };
 }
 
-test("each library keeps its own text and citation when two notes share an id", async (t) => {
-  const local = await makeVault();
-  const linked = await makeVault();
-  t.after(() => local.cleanup());
-  t.after(() => linked.cleanup());
-  const id = newKnowledgeId();
-  await seedVault(local.root, [note("Local observation.", id)]);
-  await seedVault(linked.root, [note("Linked observation.", id)]);
-  await mkdir(join(local.root, ".pi"));
-  await writeFile(join(local.root, ".pi/pi-wiki.json"), JSON.stringify({
-    libraries: [{ path: linked.root, label: "linked" }],
-  }));
+async function world(t: TestContext) {
+  const home = await makeHome(t);
+  const base = await tempDir(t, "pi-wiki-search-");
+  const root = await makeMinimalVault(t, base, "vault");
+  await writeRegistry(home, { test: root });
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  await writeProjectConfig(project, { managed: ["test"] });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  return { home, root, project, core };
+}
 
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
-  const service = await cache.federation({ cwd: local.root, isProjectTrusted: () => true });
-  const result = await service.query("Narwhal");
+test("each library keeps its own text and citation when two notes share an id", async (t) => {
+  const home = await makeHome(t);
+  const base = await tempDir(t, "pi-wiki-search-pair-");
+  const localRoot = await makeMinimalVault(t, base, "local");
+  const linkedRoot = await makeMinimalVault(t, base, "linked");
+  const id = newKnowledgeId();
+  await seedVault(localRoot, [note("Local observation.", id)]);
+  await seedVault(linkedRoot, [note("Linked observation.", id)]);
+  await writeRegistry(home, { local: localRoot, linked: linkedRoot });
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  await writeProjectConfig(project, { managed: ["local"], linked: ["linked"] });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  const result = await core.search({ query: "Narwhal", project: { root: project } });
   assert.deepEqual(result.hits.map((hit) => hit.library).sort(), ["linked", "local"]);
   const blocks = result.context.text.split(/^### /m);
   for (const hit of result.hits) {
@@ -43,37 +54,33 @@ test("each library keeps its own text and citation when two notes share an id", 
     const block = blocks.find((text) => text.startsWith(`${hit.library}:${id}`));
     assert.match(block ?? "", hit.library === "local" ? /Local observation/ : /Linked observation/);
   }
+  assert.ok(result.ambiguities.some((line) => line.includes(id)));
 });
 
 async function searchFixture(t: TestContext) {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  const root = vault.root;
-  await writeFile(join(root, ".wiki/config.yaml"), "schema:\n  version: 1\nretrieval:\n  fused_top_k: 1\n");
-  await seedVault(root, [note("First observation."), note("Second observation.")]);
-  const cache = new ServiceCache();
-  const side = new ReadSide();
-  t.after(() => cache.closeAll());
-  t.after(() => side.closeAll());
+  const w = await world(t);
+  await writeFile(join(w.root, ".wiki/config.yaml"), "schema:\n  version: 1\nretrieval:\n  fused_top_k: 1\n");
+  await seedVault(w.root, [note("First observation."), note("Second observation.")]);
   const { pi, tools, commands, sent, notices } = fakePi();
-  registerStagingTools(pi as never, cache);
-  registerQueryCommand(pi as never, cache);
+  registerStagingTools(pi as never, w.core);
+  registerQueryCommand(pi as never, w.core);
   const command = commands.get("wiki-query");
   const search = tools.get("wiki_search");
-  const mcp = readTools(root, side).find((tool) => tool.name === "wiki_read_search");
+  const mcp = readTools(w.core).find((tool) => tool.name === "wiki_read_search");
   assert.ok(command && search && mcp);
   return {
+    ...w,
     mcp,
     async query(query: string, top_k?: number) {
-      const params = top_k ? { query, top_k } : { query };
-      const local = await search.execute("1", params, undefined, undefined, toolContext(root));
-      const remote = await mcp.run(params);
-      await command.handler(top_k ? `${query} -k ${top_k}` : query, commandContext(root, notices));
+      const params = { vault_label: "test", query, ...(top_k !== undefined ? { top_k } : {}) };
+      const local = await search.execute("1", params, undefined, undefined, toolContext(w.project));
+      const mcpParams = top_k !== undefined ? { vault_label: "test", query, top_k } : { vault_label: "test", query };
+      const remote = await mcp.run(mcpParams);
+      await command.handler(top_k ? `${query} -k ${top_k}` : query, commandContext(w.project, notices));
       return { local, remote, prompt: sent.pop() ?? "", notices: notices.splice(0).join("\n") };
     },
     async report() {
-      const scope = await side.open(root);
-      const result = await scope.query.query("Narwhal");
+      const result = await w.core.search({ vault_label: "test", query: "Narwhal", project: { root: w.project } });
       return result.reports[0];
     },
   };
@@ -126,33 +133,38 @@ test("retrieval failures stay distinct from a successful empty search", async (t
 });
 
 test("an invalid sole vault reports the config path instead of suggesting init", async (t) => {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  await mkdir(join(vault.root, "wiki"));
-  const file = join(vault.root, ".wiki/config.yaml");
-  await writeFile(file, "ingest: [");
-  const side = new ReadSide();
-  const cache = new ServiceCache();
-  t.after(() => side.closeAll());
-  t.after(() => cache.closeAll());
+  const home = await makeHome(t);
+  const base = await tempDir(t, "pi-wiki-search-bad-");
+  const root = await makeMinimalVault(t, base, "vault");
+  await writeFile(join(root, ".wiki/config.yaml"), "ingest: [");
+  await writeRegistry(home, { test: root });
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  await writeProjectConfig(project, { managed: ["test"] });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
   const { pi, commands, notices } = fakePi();
-  registerQueryCommand(pi as never, cache);
-  await commands.get("wiki-query")!.handler("Narwhal", commandContext(vault.root, notices));
-  assert.ok(notices.join("\n").includes(file));
-  const search = readTools(vault.root, side).find(tool => tool.name === "wiki_read_search")!;
-  const result = await search.run({ query: "Narwhal" });
+  registerQueryCommand(pi as never, core);
+  await commands.get("wiki-query")!.handler("Narwhal", commandContext(project, notices));
+  assert.ok(notices.join("\n").includes(join(root, ".wiki", "config.yaml")));
+  const search = readTools(core).find((tool) => tool.name === "wiki_read_search")!;
+  const result = await search.run({ vault_label: "test", query: "Narwhal" });
   assert.equal(result.isError, true);
-  assert.ok(result.text.includes(file));
+  assert.ok(result.text.includes(join(root, ".wiki", "config.yaml")));
 });
 
 test("Pi reports unavailable retrieval when only BM25 is enabled without an index", async (t) => {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  await writeFile(join(vault.root, ".wiki/config.yaml"), "retrieval: { retrievers: { wiki: { enabled: false } } }");
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
+  const w = await world(t);
+  await writeFile(join(w.root, ".wiki/config.yaml"), "retrieval: { retrievers: { wiki: { enabled: false } } }");
+  await seedVault(w.root, [note("An observation.")], { index: false });
   const { pi, tools } = fakePi();
-  registerStagingTools(pi as never, cache);
-  const result = await tools.get("wiki_search")!.execute("1", { query: "Narwhal" }, undefined, undefined, toolContext(vault.root));
-  assert.match(result.content[0]!.text, /unavailable.*index.db/i);
+  registerStagingTools(pi as never, w.core);
+  const result = await tools.get("wiki_search")!.execute(
+    "1",
+    { vault_label: "test", query: "Narwhal" },
+    undefined,
+    undefined,
+    toolContext(w.project),
+  );
+  assert.match(result.content[0]!.text, /unavailable|no retriever/i);
 });

@@ -20,6 +20,7 @@ import type {
   VaultRepository,
   VaultSnapshot,
 } from "../../ports/vault-repository.ts";
+import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
 import { fileDigest, sha256File } from "../validation/hash.ts";
 import { parseMarkdown } from "../validation/frontmatter.ts";
 
@@ -36,7 +37,9 @@ export class MarkdownVault implements VaultRepository {
     if (!isSafeRelativePath(relPath)) {
       throw new Error(`unsafe vault path: ${relPath}`);
     }
-    return join(this.root, relPath);
+    // Reject symbolic links in any existing segment below the vault root, so
+    // a managed content write or read cannot escape the vault.
+    return assertConfinedAbsoluteSync(this.root, join(this.root, relPath));
   }
 
   toRelative(pathOrRelative: string): string {

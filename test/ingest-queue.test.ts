@@ -147,7 +147,7 @@ const CASES: Case[] = [
     },
   },
   {
-    name: "an open run makes the file a stale run, and is still next",
+    name: "an open run owns its file and is not offered to another caller",
     input: {
       inbox: [
         { path: "/vault/inbox/a.md", sha256: A },
@@ -158,7 +158,7 @@ const CASES: Case[] = [
     expected: {
       kinds: ["ingest", "stale-run"],
       next: "/vault/inbox/a.md",
-      remaining: 1,
+      remaining: 0,
       pending: 1,
       already_ingested: 0,
       quarantined: 0,
@@ -204,13 +204,13 @@ for (const testCase of CASES) {
   });
 }
 
-test("a stale run is offered next, then replaced by exactly one fresh run", async (t) => {
+test("an open run keeps its id and is never replaced by a second prepareNext", async (t) => {
   const vault = await makeVault();
   t.after(() => vault.cleanup());
   const ingest = vault.services.ingestService;
 
-  const content = "# Stale run\n\nBody of a document whose run was left open.\n";
-  await vault.writeInbox("stale.md", content);
+  const content = "# Open run\n\nBody of a document whose run was left open.\n";
+  await vault.writeInbox("open.md", content);
 
   const first = await ingest.prepareNext();
   assert.equal(first.kind, "prepared");
@@ -218,31 +218,23 @@ test("a stale run is offered next, then replaced by exactly one fresh run", asyn
   assert.equal(first.remaining, 0);
 
   const plan = await ingest.plan();
-  assert.deepEqual(
-    plan.verdicts.map((verdict) => verdict.kind),
-    ["stale-run"],
-  );
-  assert.equal(plan.next?.path, first.input_path);
+  assert.deepEqual(plan.verdicts.map((verdict) => verdict.kind), ["stale-run"]);
+  assert.equal(plan.next, undefined, "an open run is not offered again");
 
   const second = await ingest.prepareNext();
-  assert.equal(second.kind, "prepared");
-  if (second.kind !== "prepared") return;
-  assert.notEqual(second.run_id, first.run_id);
+  assert.equal(second.kind, "empty");
+  assert.deepEqual(await vault.services.listRuns(), [first.run_id]);
+  assert.equal((await ingest.status(first.run_id)).status, "prepared");
 
-  // At most one run per document: the abandoned run's staging is gone.
-  assert.deepEqual(await vault.services.listRuns(), [second.run_id]);
-  assert.equal((await ingest.status(second.run_id)).status, "prepared");
-  await assert.rejects(async () => ingest.status(first.run_id), /unknown ingest run/);
-
-  await ingest.stage({
+  // The original run id still works for staging.
+  const note = await ingest.stage({
     kind: "source",
     action: "create",
     content: sourceMarkdown({
-      id: second.source_id,
-      sha256: second.input_sha256,
-      originalFile: second.input_original_name,
+      id: first.source_id,
+      sha256: first.input_sha256,
+      originalFile: first.input_original_name,
     }),
-  });
-  assert.equal((await ingest.commit(second.run_id)).ok, true);
-  assert.deepEqual(await vault.services.listRuns(), []);
+  }, first.run_id);
+  assert.equal(note.kind, "source");
 });

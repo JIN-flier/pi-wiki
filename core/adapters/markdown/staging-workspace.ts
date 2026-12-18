@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { writeJsonAtomic } from "../atomic-json.ts";
+import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
 import { isSafeRelativePath } from "../../domain/identity.ts";
 import type {
   CandidateInput,
@@ -104,7 +105,8 @@ export class StagingWorkspace implements IngestWorkspace {
   async readCandidate(stagedPath: string): Promise<string | null> {
     if (!isSafeRelativePath(stagedPath)) return null;
     try {
-      return await readFile(join(this.runDir, stagedPath), "utf8");
+      const absolute = assertConfinedAbsoluteSync(this.runDir, join(this.runDir, stagedPath));
+      return await readFile(absolute, "utf8");
     } catch {
       return null;
     }
@@ -125,8 +127,9 @@ export class StagingWorkspace implements IngestWorkspace {
     if (input.id) change.id = input.id;
     if (!validChange(change)) throw new Error(`unsafe staging target: ${input.target}`);
     const existing = await this.readManifest();
-    const absolute = join(this.runDir, change.staged_path);
+    const absolute = assertConfinedAbsoluteSync(this.runDir, join(this.runDir, change.staged_path));
     await mkdir(dirname(absolute), { recursive: true });
+    assertConfinedAbsoluteSync(this.runDir, absolute);
     await writeFile(absolute, input.content, "utf8");
 
     const previous = existing.changes.find((entry) => entry.target === input.target);

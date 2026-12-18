@@ -12,11 +12,31 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --omit=dev
-      - name: List tools on both stdio servers
+      - name: List tools over the HTTP MCP endpoint
         shell: bash
         run: |
-          for mode in read write; do
-            echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' |
-              node "mcp/serve-$mode.ts" |
-              jq -e --arg prefix "wiki_${mode}_" '.id == 1 and any(.result.tools[]; .name | startswith($prefix))'
+          home="$(mktemp -d)"
+          mkdir -p "$home/.pi"
+          cat > "$home/.pi/pi-wiki.yaml" <<'YAML'
+          version: 1
+          server:
+            port: 43199
+          vaults: {}
+          YAML
+          HOME="$home" node mcp/serve-http.ts 2>/tmp/pi-wiki-http.err &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            if grep -q "listening on http://127.0.0.1:43199/mcp" /tmp/pi-wiki-http.err; then break; fi
+            sleep 0.1
           done
+          curl -fsS -X POST http://127.0.0.1:43199/mcp \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1"}}}' > /tmp/pi-wiki-init.txt
+          curl -fsS -X POST http://127.0.0.1:43199/mcp \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            | sed -n 's/^data: //p' \
+            | jq -e 'any(.result.tools[]; .name == "wiki_read_search") and any(.result.tools[]; .name == "wiki_write_init")'
