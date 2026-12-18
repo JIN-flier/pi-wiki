@@ -278,9 +278,18 @@ test("MCP init creates a vault and registry entry without writing server cwd or 
   const client = connectClient(server.url, { modern: true });
   t.after(() => client.close());
   await client.connect();
-  const result = await client.client.callTool("wiki_write_init", { vault_label: "mcp-vault", vault_path: target });
-  assert.match(textOf(result), /vault label: mcp-vault/);
-  assert.match(textOf(result), /no project context/);
+  const init = (vault_path: string) => client.client.callTool("wiki_write_init", { vault_label: "mcp-vault", vault_path });
+  for (const status of ["created", "already-initialised"]) {
+    const result = await init(target);
+    assert.notEqual(result.isError, true, textOf(result));
+    assert.match(textOf(result), /vault label: mcp-vault/);
+    assert.ok(textOf(result).includes(`(${status})`));
+    assert.match(textOf(result), /no project context/);
+    assert.match(textOf(result), /verified: true/);
+  }
+  const conflict = await init(join(home, "other-vault"));
+  assert.equal(conflict.isError, true);
+  assert.match(textOf(conflict), /CONFLICT/);
   assert.equal(existsSync(join(target, ".wiki", "config.yaml")), true);
   assert.equal(existsSync(join(cwd, ".pi")), false);
   const registry = await readFile(join(home, ".pi", "pi-wiki.yaml"), "utf8");

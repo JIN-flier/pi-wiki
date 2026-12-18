@@ -45,14 +45,21 @@ function piTools(core: ReturnType<typeof createWikiCore>) {
 }
 
 for (const surface of ["Pi", "MCP"] as const) {
-  test(`${surface} only reads published sources and knowledge matching both selectors`, async (t) => {
+  test(`${surface} reads published notes and navigation without exposing private files`, async (t) => {
     const world = await setup(t);
     const first = note("Narwhal");
     const draft = note("Unpublished");
     const source = newSourceId();
     const path = sourceDocPath(source, "fixture document");
+    const index = "# Topics\n\n- [[maps/EEG]]\n";
+    const map = `# EEG\n\n- [[${first.id}]]\n`;
     await seedVault(world.root, [
       first,
+      { path: "index.md", content: index },
+      { path: "maps/EEG.md", content: map },
+      { path: "maps/AI.md", content: "# AI\n" },
+      { path: "maps/private.txt", content: "not a map" },
+      { path: "maps/draft.md", content: "---\nstatus: draft\n---\n# Draft\n" },
       { path: draft.path, content: draft.content.replace("status: published", "status: draft") },
       { path, content: sourceMarkdown({ id: source, originalFile: "paper.md", sha256: "a".repeat(64) }) },
       { path: "inbox/unprocessed.md", content: first.content },
@@ -68,9 +75,16 @@ for (const surface of ["Pi", "MCP"] as const) {
     const before = await hashTree(world.root);
     assert.match(await read({ path: first.path }), /Narwhal/);
     assert.match(await read({ id: source, path }), /Fixture Document/);
+    assert.equal(await read({ path: "index.md" }), index);
+    assert.equal(await read({ path: "maps/" }), "maps/AI.md\nmaps/EEG.md");
+    assert.equal(await read({ path: "maps/EEG.md" }), map);
+    await assert.rejects(read({ id: first.id, path: "maps/EEG.md" }));
     await assert.rejects(read({ id: first.id, path }));
     await assert.rejects(read({ id: draft.id }));
-    for (const denied of ["inbox/unprocessed.md", ".wiki/config.yaml", "../index.md", draft.path]) {
+    for (const denied of [
+      "inbox/unprocessed.md", ".wiki/config.yaml", "../index.md", draft.path,
+      "maps/../inbox/unprocessed.md", "maps/private.txt", "maps/missing.md", "maps/draft.md",
+    ]) {
       await assert.rejects(read({ path: denied }));
     }
     assert.deepEqual(await hashTree(world.root), before);

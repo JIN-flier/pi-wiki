@@ -237,7 +237,7 @@ test("read-only Core operations do not repair content, recover journals or rebui
   await core.search({ vault_label: "v", query: "Doc", project: { root: project } });
   await core.lint({ vault_label: "v", scope: "vault", project: { root: project } });
   await core.listLibraries({ project: { root: project } });
-  await assert.rejects(core.read({ vault_label: "v", path: "index.md", project: { root: project } }), /no published entity|NOT_FOUND/);
+  await core.read({ vault_label: "v", path: "index.md", project: { root: project } });
   assert.equal(await readFile(join(journalDir, "journal.json"), "utf8"), before, "read-only calls did not recover or rewrite the journal");
   assert.equal(existsSync(join(journalDir, "journal.json")), true);
 });

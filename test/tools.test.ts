@@ -74,6 +74,7 @@ test("commands and tools register, and the ingest path works through the tool la
   assert.match(kickoff, /run_id: /);
   assert.match(kickoff, /sha256: /);
   assert.match(kickoff, /skills\/wiki-ingest\/SKILL\.md/);
+  assert.match(kickoff, /wiki_allocate_id/);
   const runId = field(kickoff, "run_id");
   const sourceId = field(kickoff, "source_id");
   const sha256 = field(kickoff, "sha256");

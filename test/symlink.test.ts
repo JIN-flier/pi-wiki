@@ -38,6 +38,16 @@ async function prepareRun(w: Awaited<ReturnType<typeof world>>) {
   return outcome;
 }
 
+test("navigation reads cannot follow a symlinked maps directory", async (t) => {
+  const w = await world(t);
+  await writeFile(join(w.outside, "private.md"), "# Outside\n");
+  await rm(join(w.root, "maps"), { recursive: true });
+  await symlink(w.outside, join(w.root, "maps"));
+  for (const path of ["maps/private.md", "maps/"]) {
+    await assert.rejects(w.core.read({ vault_label: "v", path }));
+  }
+});
+
 test("a symlink in managed content is refused and the outside file is untouched", async (t) => {
   const w = await world(t);
   const run = await prepareRun(w);
