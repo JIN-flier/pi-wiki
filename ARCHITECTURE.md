@@ -114,6 +114,10 @@ container closes after in-flight work finishes. Read-only operations never
 construct ingest/recovery services and never trigger repair, recovery or index
 rebuild.
 
+Pi and MCP read published notes by ID or path. Path-only reads also support
+`index.md`, `maps/<name>.md`, and the `maps/` listing. The read container
+keeps navigation pages separate from the notes used for retrieval.
+
 ## Ingest, publication and index
 
 Ingest stages edits under one `run_id`. `prepareNext` returns
@@ -146,15 +150,14 @@ SSE fallback; both were verified with a real `@earendil-works/pi-mcp` client.
 
 MCP does not authenticate projects or enforce managed/linked permissions. Any
 client reaching the endpoint can operate any registered label or call init
-within local init rules; the client Wiki Skill follows the project convention.
+within local init rules. Project clients apply their own managed/linked rules.
 
 ## Skill and documentation
 
-`skills/wiki/SKILL.md` is the client entry guide for reading project config,
-selecting labels, respecting managed/linked convention, and mapping Pi/MCP tool
-names. `skills/wiki-ingest/SKILL.md` carries the explicit `vault_label` and
-`run_id` through the ingest workflow. Non-Pi clients must install/copy the skill
-themselves; connecting MCP does not load it.
+`skills/wiki/SKILL.md` distinguishes standalone MCP calls with explicit labels
+from project clients that use `.pi/pi-wiki.json`. `skills/wiki-ingest/SKILL.md`
+guides classification and staging within a run. Non-Pi clients install these
+skills separately from the MCP connection.
 
 ## Verification
 

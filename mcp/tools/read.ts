@@ -7,7 +7,7 @@
  * linked.
  */
 import { Type } from "typebox";
-import { renderMarkdown } from "../../core/adapters/validation/frontmatter.ts";
+import { renderReadEntity } from "../../core/application/read-published.ts";
 import type { WikiCore } from "../../core/application/core.ts";
 import { queryDiagnostics } from "../../core/application/federated-query-service.ts";
 import { describeWikiError } from "../../core/domain/errors.ts";
@@ -47,13 +47,13 @@ export function readTools(core: WikiCore): ToolSpec[] {
     defineTool({
       name: "wiki_read_get",
       description:
-        "Read one published source or knowledge note by id or vault-relative path from an explicit vault_label, including its frontmatter.",
+        "Read a published source or knowledge note by id or path. Use path alone for index.md or maps/<name>.md, or maps/ to list maps.",
       mutates: false,
       input: Type.Object({
         vault_label: VAULT_LABEL,
         id: Type.Optional(Type.String({ description: "Entity id, e.g. kn-... or src-..." })),
         path: Type.Optional(
-          Type.String({ description: "Vault-relative path, e.g. wiki/concepts/kn-....md" }),
+          Type.String({ description: "Vault-relative path, e.g. maps/EEG.md" }),
         ),
       }),
       async run(args) {
@@ -63,7 +63,7 @@ export function readTools(core: WikiCore): ToolSpec[] {
             ...(args.id !== undefined ? { id: args.id } : {}),
             ...(args.path !== undefined ? { path: args.path } : {}),
           });
-          return { text: renderMarkdown({ ...result.entity.frontmatter }, result.entity.body) };
+          return { text: renderReadEntity(result.entity) };
         } catch (error) {
           throw new Error(describeWikiError(error));
         }

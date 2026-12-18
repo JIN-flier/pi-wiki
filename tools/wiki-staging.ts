@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { WikiCore } from "../core/application/core.ts";
 import type { PreparedRun } from "../core/application/ingest-service.ts";
-import { renderMarkdown } from "../core/adapters/validation/frontmatter.ts";
+import { renderReadEntity } from "../core/application/read-published.ts";
 import { formatLintReport } from "./wiki-lint.ts";
 import { projectContextFrom } from "../commands/context.ts";
 
@@ -234,7 +234,7 @@ export function registerStagingTools(pi: ExtensionAPI, core: WikiCore): void {
   pi.registerTool({
     name: "wiki_read",
     label: "Wiki Read",
-    description: "Read one published entity from an explicit vault_label by id or vault-relative path, including its frontmatter.",
+    description: "Read a published source or knowledge note by id or path. Use path alone for index.md or maps/<name>.md, or maps/ to list maps.",
     parameters: Type.Object({
       vault_label: VAULT_LABEL,
       id: Type.Optional(Type.String()),
@@ -249,7 +249,7 @@ export function registerStagingTools(pi: ExtensionAPI, core: WikiCore): void {
       });
       const entity = result.entity;
       return {
-        content: [{ type: "text", text: renderMarkdown({ ...entity.frontmatter }, entity.body) }],
+        content: [{ type: "text", text: renderReadEntity(entity) }],
         details: { path: entity.path, library: result.library },
       };
     },
@@ -342,6 +342,6 @@ function identityBlock(run: PreparedRun, vaultLabel: string): string {
     `staging: ingest-${run.run_id}`,
     `remaining: ${run.remaining}`,
     ``,
-    `Carry vault_label and run_id in every tool call. A fresh unit: read this document yourself and follow the same skill order as the first file.`,
+    `Follow the wiki-ingest skill for this file. Pass vault_label and run_id on run-scoped calls.`,
   ].join("\n");
 }

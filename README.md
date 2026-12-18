@@ -124,7 +124,7 @@ Pi tools require an explicit `vault_label`; run-scoped tools also require the
 | Pi tool | Purpose |
 | --- | --- |
 | `wiki_search` | Hybrid search over one labelled vault's published content |
-| `wiki_read` | Read one published source or knowledge note by id/path in one labeled vault |
+| `wiki_read` | Read a published source or knowledge note by ID or path. Use `path` alone with the label to read `index.md` or `maps/<name>.md`, or list maps with `maps/`. |
 | `wiki_allocate_id` | Allocate a knowledge ID in an explicit run |
 | `wiki_stage_write` | Stage one candidate into an explicit run |
 | `wiki_stage_read` / `wiki_stage_list` | Read back candidates of an explicit run |
@@ -219,18 +219,19 @@ do not block init and are not touched.
   never by timeout. Path checks reject symlink escapes for content, index,
   staging, transactions, manifest, ledger and config writes.
 - **MCP trust.** MCP does not authenticate a project and does not enforce the
-  managed/linked split; the client Wiki Skill follows it by convention. Any
+  managed/linked split. Project clients apply these rules locally. Any
   client that can reach the endpoint can request operations on registered
   labels or call init.
 
-## Skill for non-Pi clients
+## Skills for non-Pi clients
 
-[`skills/wiki/SKILL.md`](skills/wiki/SKILL.md) tells a client to read the current
-project config first, choose only declared labels, respect managed/linked
-access by convention, and map Pi tool names to MCP names. Connecting MCP
-exposes tools but does not load the Skill; copy the skill directory into your
-client's skill location or project instructions. [`skills/wiki-ingest/SKILL.md`](skills/wiki-ingest/SKILL.md)
-covers the ingest workflow.
+MCP exposes tools without loading skills. Copy the [wiki](skills/wiki/SKILL.md)
+directory into your client's skills folder. For ingest, also copy
+[wiki-ingest](skills/wiki-ingest/SKILL.md) with its `references/` directory.
+
+Standalone MCP clients use the requested `vault_label` directly. They can
+discover registered labels through `wiki://libraries`. Only clients configured
+to follow a project's vault policy need its `.pi/pi-wiki.json`.
 
 ## Acknowledgments
 

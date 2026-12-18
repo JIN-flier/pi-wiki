@@ -37,7 +37,7 @@ export function writeTools(core: WikiCore): ToolSpec[] {
             source: "mcp",
           });
           const report = renderInitResult(result);
-          return { text: report.lines.join("\n"), isError: report.level === "warning" };
+          return { text: report.lines.join("\n") };
         } catch (error) {
           throw new Error(describeWikiError(error));
         }
@@ -274,6 +274,6 @@ function identityBlock(run: PreparedRun, vaultLabel: string): string {
     `staging: ingest-${run.run_id}`,
     `remaining: ${run.remaining}`,
     ``,
-    `Keep both vault_label and run_id: the shared server remembers no current vault or run. A fresh unit: read this document yourself and follow the same skill order as the first file.`,
+    `Follow the wiki-ingest skill for this file. Pass vault_label and run_id on run-scoped calls.`,
   ].join("\n");
 }

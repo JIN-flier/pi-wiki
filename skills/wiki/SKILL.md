@@ -1,120 +1,56 @@
 ---
 name: wiki
-description: Choose and use pi-wiki vaults in a project. Read the current project config first, select only declared vault labels for the current task, distinguish managed from linked access, and use the right Pi or MCP tool names.
+description: Choose a pi-wiki vault to initialise, query, read, ingest, or maintain with Pi or MCP.
 ---
 
-# Using pi-wiki from a project
+# Use pi-wiki
 
-Pi-wiki has one global registry and one label-only project file. This skill
-tells a client which labels it may use in the current project and how to call
-the tools with explicit `vault_label` (and `run_id` for ingest runs).
+## Choose a vault
 
-## 1. Read the project config first
+- **Standalone MCP.** Use the user's explicit `vault_label` directly. Do not
+  look for local configuration files. If the label is missing, offer choices
+  from `wiki://libraries` if available and ask the user to choose. Only write
+  when the user specifies the operation and target.
+- **Pi and project-configured MCP clients.** For existing vaults, read
+  `<project>/.pi/pi-wiki.json`. Use only declared, registered labels.
+  Stop on missing or invalid configuration. Never fall back to standalone mode.
+  - `managed-vaults` allows reads and maintenance.
+  - `linked-vaults` allows only search, read, and lint of published content.
+    Never access private files or write to linked vaults.
 
-Read `<project>/.pi/pi-wiki.json`. Do not guess it from the current working
-directory or from a vault path.
+The MCP server has no project identity. Clients enforce project rules.
+Never infer a project or permissions from a vault path or working directory.
 
-```json
-{
-  "managed-vaults": ["review-notes"],
-  "linked-vaults": ["shared"]
-}
-```
+## Use the selected vault
 
-- `managed-vaults`: this project may read and maintain these vaults (ingest,
-  commit, index, staged lint).
-- `linked-vaults`: this project may query, read published content and lint
-  published content only. Never write to a linked vault, and never read its
-  inbox, drafts, `.wiki/staging/`, `.wiki/transactions/`, manifest, ledger or
-  journal.
-- Array order is preserved. A label appears in exactly one group.
-- If the file is missing or invalid, stop and report it. Do not invent a label
-  and do not fall back to a vault whose path happens to be under the project.
-- Only use labels declared here and mapped in `~/.pi/pi-wiki.yaml`. If a
-  referenced label is missing from the registry, report the config error.
+- **Init.** Use the user-specified label and path. Pi's `/wiki-init` can create the
+  project file. MCP's `wiki_write_init` accepts an absolute or `~/` path and
+  updates only the vault and global registry. A missing project context is normal.
+- **Query.** Pi's `/wiki-query` searches all managed and linked vaults.
+  Over MCP, search one requested label per call and cite each result's label.
+- **Read.** Use a note ID or vault-relative path. To browse navigation pages,
+  pass only `path` alongside the label. Use `maps/` to list maps, then
+  `maps/<name>.md` or `index.md` to read a page.
+- **Ingest.** In project mode, use a managed vault. Pi's `/wiki-ingest` can
+  omit the label when only one vault is managed. Follow the `wiki-ingest` skill
+  for each prepared file. Pass its exact `vault_label` and `run_id` on every
+  run-scoped call, including staged lint. If either is lost, ask instead of guessing.
 
-The project file has no paths. Paths belong only to the user-level registry
-(`~/.pi/pi-wiki.yaml`), which is machine-local.
+## Tool names
 
-## 2. Select the vault for the task
-
-- **Query/read** (`/wiki-query`, `wiki_read_search`, `wiki_read_get`): use a
-  declared label. In Pi, `/wiki-query` fuses every managed and linked label of
-  the project. In MCP, search one explicit `vault_label` at a time; if the user
-  asks across vaults, query each declared label and keep the source label in
-  the answer. Never merge results from an undeclared vault.
-- **Ingest** (`/wiki-ingest` or `wiki_write_ingest_next`): only a managed
-  label. If the project has one managed vault, Pi can use it directly; with
-  several, name the `vault_label`.
-- **Init**: `/wiki-init <vault_label> <vault_path>` in Pi, or
-  `node scripts/init-vault.ts <vault_label> <vault_path> [--project <dir>]`.
-  The path is an explicit operator choice. Never infer a parent project from a
-  vault path.
-
-## 3. Carry vault_label and run_id everywhere
-
-`wiki_write_ingest_next` / `wiki_ingest_next` returns `vault_label`, `run_id`,
-`source_id`, input hash and file name. Treat `(vault_label, run_id)` as the
-handle for that run. Every run-scoped call must carry both; a shared HTTP
-server remembers no current project, vault or run.
-
-If the pair is lost, do not guess the newest run. A run can be continued only
-with its original IDs; there is no run-listing tool. Ask the operator or start a
-new ingest only after the old run is abandoned or resolved with its known ID.
-
-## 4. Pi and MCP tool names
-
-The business arguments are the same; the MCP surface prefixes read/write names.
+Pass `vault_label` to every tool. Use the label returned by init for subsequent calls.
 
 | Task | Pi | MCP |
 | --- | --- | --- |
-| Search published content | `wiki_search({vault_label, query, top_k?})` | `wiki_read_search({vault_label, query, top_k?})` |
-| Read published note/source | `wiki_read({vault_label, id?, path?})` | `wiki_read_get({vault_label, id?, path?})` |
-| Init vault | `/wiki-init <label> <path>` | `wiki_write_init({vault_label, vault_path})` |
-| Next inbox file | `wiki_ingest_next({vault_label})` | `wiki_write_ingest_next({vault_label})` |
-| Allocate knowledge id | `wiki_allocate_id({vault_label, run_id, type, slug?})` | `wiki_write_allocate_id({vault_label, run_id, type, slug?})` |
-| Stage a file | `wiki_stage_write({vault_label, run_id, kind, ...})` | `wiki_write_stage_write({vault_label, run_id, kind, ...})` |
-| Read staged file | `wiki_stage_read({vault_label, run_id, target?/path?})` | `wiki_write_stage_read({vault_label, run_id, ...})` |
-| List staged files | `wiki_stage_list({vault_label, run_id})` | `wiki_write_stage_list({vault_label, run_id})` |
-| Lint | `wiki_lint({vault_label, scope, run_id?})` | `wiki_write_lint({vault_label, scope, run_id?})` |
-| Commit | `wiki_commit({vault_label, run_id})` | `wiki_write_commit({vault_label, run_id})` |
-| Abandon | `wiki_abandon({vault_label, run_id})` | `wiki_write_abandon({vault_label, run_id})` |
-| Maintain index | `wiki_index({vault_label, action})` | `wiki_write_index({vault_label, action})` |
-
-Staged lint requires `run_id`; published lint (`scope: vault`) does not.
-
-## 5. MCP trust assumption
-
-The MCP server does **not** identify a project. It does not read project files
-and does not enforce managed/linked permissions. Any client that can reach the
-endpoint can call any registered `vault_label` and can call `wiki_write_init`
-to create a vault in any directory allowed by local rules. The managed/linked
-split for MCP clients is a convention this Skill follows, not server-enforced
-access control. Do not describe linked vaults as read-only over MCP.
-
-The server still enforces path checks, run ownership, transaction consistency,
-index safety and remote-embedding host authorization.
-
-## 6. Installing this Skill for a non-Pi client
-
-Connecting an MCP server only exposes its tools; it does not load this Skill.
-Copy this `skills/wiki/` directory into a location your client discovers (for
-example a project `.agents/skills/wiki/` or your user-level skills directory),
-or paste its instructions into the client's project instructions. Tell the
-assistant to read the project config before choosing labels and to keep
-`vault_label`/`run_id` explicit in every call.
-
-MCP client configuration example:
-
-```json
-{
-  "mcpServers": {
-    "pi-wiki": {
-      "url": "http://127.0.0.1:43127/mcp"
-    }
-  }
-}
-```
-
-Start the server separately with `node mcp/serve-http.ts`. The first start needs
-a valid `~/.pi/pi-wiki.yaml`; an empty `vaults: {}` registry is valid.
+| Initialise | `/wiki-init <label> <path>` | `wiki_write_init({vault_label, vault_path})` |
+| Search | `wiki_search` | `wiki_read_search` |
+| Read | `wiki_read` | `wiki_read_get` |
+| Next inbox file | `wiki_ingest_next` | `wiki_write_ingest_next` |
+| Allocate ID | `wiki_allocate_id` | `wiki_write_allocate_id` |
+| Stage a file | `wiki_stage_write` | `wiki_write_stage_write` |
+| Read staged file | `wiki_stage_read` | `wiki_write_stage_read` |
+| List staged files | `wiki_stage_list` | `wiki_write_stage_list` |
+| Lint | `wiki_lint` | `wiki_write_lint` |
+| Commit | `wiki_commit` | `wiki_write_commit` |
+| Abandon | `wiki_abandon` | `wiki_write_abandon` |
+| Maintain search index | `wiki_index` | `wiki_write_index` |

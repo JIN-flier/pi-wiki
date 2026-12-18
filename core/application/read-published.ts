@@ -1,5 +1,15 @@
 import { isSafeRelativePath } from "../domain/identity.ts";
+import { renderMarkdown } from "../adapters/validation/frontmatter.ts";
+import { WikiError } from "../domain/errors.ts";
+import type { SourceEntity } from "../domain/source.ts";
+import type { KnowledgeEntity } from "../domain/knowledge.ts";
 import type { VaultReader, VaultRepository } from "../ports/vault-repository.ts";
+
+export type ReadEntity = KnowledgeEntity | SourceEntity | { path: string; body: string; id?: never };
+
+export function renderReadEntity(entity: ReadEntity): string {
+  return "frontmatter" in entity ? renderMarkdown({ ...entity.frontmatter }, entity.body) : entity.body;
+}
 
 /** The BM25 and wiki retrievers share the scan only while it is running. */
 export function publishedVault(vault: VaultRepository): VaultReader {
@@ -31,5 +41,5 @@ export async function readPublished(
     );
     if (entity) return entity;
   }
-  throw new Error("no published entity matches the given id or path");
+  throw new WikiError("NOT_FOUND", "no published entity matches the given id or path");
 }

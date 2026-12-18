@@ -28,7 +28,7 @@ status: published
 
 | Field | Required | Rule |
 |---|---|---|
-| `id` | yes | Use the id `wiki_stage_write` returned |
+| `id` | yes | Use the allocated ID for a new note or the published ID for an update |
 | `type` | yes | `concept`, `method`, `topic`, `question` |
 | `title` | yes | The name of the thing, not a sentence |
 | `aliases` | no | Other spellings, abbreviations, synonyms |

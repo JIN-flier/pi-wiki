@@ -24,6 +24,7 @@ export interface ReadContainer {
   config: WikiConfig;
   /** Published-only reader: drafts never leak through read/search. */
   vault: VaultReader;
+  readNavigation(path: string): Promise<string | null>;
   indexStatus: "ready" | "missing" | "unusable";
   indexMessage?: string;
   retrieval: RetrievalService;
@@ -45,6 +46,7 @@ export async function createReadContainer(label: string, root: string): Promise<
     root,
     config,
     vault: published,
+    readNavigation: (path) => rawVault.readNavigation(path),
     indexStatus: opened.status,
     ...(opened.status === "ready" ? {} : { indexMessage: opened.message }),
     retrieval,

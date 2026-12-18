@@ -8,7 +8,7 @@
 import { constants } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
+import { INDEX_DOC_PATH, isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
 import type { KnowledgeEntity, KnowledgeFrontmatter, KnowledgeType } from "../../domain/knowledge.ts";
 import { isKnowledgeType } from "../../domain/knowledge.ts";
 import type { SourceEntity, SourceFrontmatter } from "../../domain/source.ts";
@@ -49,14 +49,34 @@ export class MarkdownVault implements VaultRepository {
   }
 
   async read(relPath: string): Promise<VaultDocument | null> {
+    const text = await this.readText(relPath);
+    return text === null ? null : toDocument(relPath, text);
+  }
+
+  private async readText(relPath: string): Promise<string | null> {
     const absolute = this.absolute(relPath);
-    let text: string;
     try {
-      text = await readFile(absolute, "utf8");
+      return await readFile(absolute, "utf8");
     } catch {
       return null;
     }
-    return toDocument(relPath, text);
+  }
+
+  async readNavigation(path: string): Promise<string | null> {
+    if (path === "maps/") {
+      const paths: string[] = [];
+      for (const file of await listMarkdown(this.absolute("maps"))) {
+        const rel = toPosix(relative(this.root, file));
+        if (await this.readNavigation(rel) !== null) paths.push(rel);
+      }
+      return paths.join("\n") || "No published maps.";
+    }
+    if (path !== INDEX_DOC_PATH && !(path.startsWith("maps/") && path.endsWith(".md"))) return null;
+    const text = await this.readText(path);
+    if (text === null) return null;
+    const { frontmatter, parseError } = parseMarkdown(text);
+    if (parseError || (frontmatter.status !== undefined && frontmatter.status !== "published")) return null;
+    return text;
   }
 
   async exists(relPath: string): Promise<boolean> {

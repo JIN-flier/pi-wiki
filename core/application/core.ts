@@ -13,7 +13,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { ContextBuilder } from "./context-builder.ts";
 import { FederatedQueryService, type FederatedQueryResult } from "./federated-query-service.ts";
-import { readPublished } from "./read-published.ts";
+import { readPublished, type ReadEntity } from "./read-published.ts";
 import { runInit, type InitResult } from "./vault-init.ts";
 import { migrateFilenames, type FilenameMigrationResult } from "./filename-migration.ts";
 import { createReadContainer, type ReadContainer } from "../bootstrap/create-read-container.ts";
@@ -41,6 +41,7 @@ import {
   FEDERATED_TOTAL_CHARS,
 } from "../bootstrap/federation-defaults.ts";
 import { WikiError } from "../domain/errors.ts";
+import { INDEX_DOC_PATH } from "../domain/identity.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { isReadableVault } from "../domain/vault-layout.ts";
@@ -50,8 +51,6 @@ import type { ChangeAction, ChangeKind, StagedChange } from "../ports/ingest-wor
 import type { LintReport } from "./lint-service.ts";
 import type { CommitResult, PrepareOutcome } from "./ingest-service.ts";
 import type { IndexStatus } from "../ports/indexer.ts";
-import type { SourceEntity } from "../domain/source.ts";
-import type { KnowledgeEntity } from "../domain/knowledge.ts";
 
 export interface ProjectContext {
   root: string;
@@ -104,7 +103,7 @@ export interface ReadInput {
 
 export interface ReadResult {
   library: string;
-  entity: KnowledgeEntity | SourceEntity;
+  entity: ReadEntity;
   notices: string[];
 }
 
@@ -422,16 +421,18 @@ class Core implements WikiCore {
     if (!input.vault_label) throw new WikiError("INVALID_INPUT", "vault_label is required");
     if (!input.id && !input.path) throw new WikiError("INVALID_INPUT", "pass id or path");
     return this.withRead(input.vault_label, input.project, async (entry, notices) => {
-      let entity: KnowledgeEntity | SourceEntity;
+      let entity: ReadEntity;
       try {
-        entity = await readPublished([entry.container.vault], {
-          ...(input.id !== undefined ? { id: input.id } : {}),
-          ...(input.path !== undefined ? { path: input.path } : {}),
-        });
-      } catch (error) {
-        if (String(error).includes("no published entity")) {
-          throw new WikiError("NOT_FOUND", messageOf(error));
+        const { id, path } = input;
+        if (id === undefined && path !== undefined && (path === INDEX_DOC_PATH || path.startsWith("maps/"))) {
+          const body = await entry.container.readNavigation(path);
+          if (body === null) throw new WikiError("NOT_FOUND", "no published navigation page matches the given path");
+          entity = { path, body };
+        } else {
+          entity = await readPublished([entry.container.vault], { id, path });
         }
+      } catch (error) {
+        if (error instanceof WikiError) throw error;
         throw new WikiError("INVALID_INPUT", messageOf(error));
       }
       return { library: input.vault_label, entity, notices };

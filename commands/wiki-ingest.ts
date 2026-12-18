@@ -113,19 +113,18 @@ function kickoff(run: PreparedRun, label: string, skillPath: string): string {
     `staging: ingest-${run.run_id}`,
     `remaining: ${run.remaining}`,
     ``,
-    `Carry both vault_label and run_id in every tool call.`,
-    `Work only through these tools: wiki_search, wiki_read, wiki_stage_write, wiki_stage_read, wiki_stage_list, wiki_lint, wiki_commit, wiki_ingest_next.`,
+    `Pass vault_label on every wiki call. Add run_id for run-scoped calls only.`,
     `Do not edit published files, .wiki/manifest.json or .wiki/index.db directly. Do not invent ids.`,
     ``,
     `Order of work:`,
     `1. Read the input document and write the source note with wiki_stage_write (kind source).`,
     `2. Search existing knowledge with wiki_search before extracting notes.`,
-    `3. Stage each knowledge note: kind knowledge, type concept|method|topic|question. For a subject already covered, stage action update with its published id and type. Reuse the id the tool returns when you rewrite a candidate.`,
+    `3. Classify each new note before calling wiki_allocate_id. Stage it with the same type and returned id. For updates, keep the published id and type.`,
     `4. Update or create the map and index.md only when the new knowledge needs navigation.`,
     `5. Call wiki_lint with scope staged, fix every reported error in staging, and repeat until it passes.`,
     `6. Call wiki_commit. It re-runs lint and publishes only on a pass.`,
     `7. After wiki_commit succeeds, call wiki_ingest_next and repeat this order for the file it returns until it reports done.`,
-    `8. Report: source id, knowledge created or updated (id + title), and anything you deliberately left out.`,
+    `8. Report the source id, each created or updated note's id, type and title, and any omissions.`,
   ].join("\n");
 }
 

@@ -56,10 +56,9 @@ Roots, session IDs, the server working directory or directory ownership to
 derive permissions. Any client that can reach the endpoint can directly call
 any registered `vault_label`, including maintenance and index operations, and
 can call `wiki_write_init` to create a vault in any directory allowed by the
-local initialization rules. The `managed-vaults` / `linked-vaults` split in a
-project's `.pi/pi-wiki.json` is followed by the client Wiki Skill; it is not
-enforced by the MCP server. Do not claim that linked vaults are read-only over
-MCP.
+local initialization rules. Clients configured to use a project enforce its
+`managed-vaults` and `linked-vaults` rules locally. The server cannot
+enforce these rules.
 
 The server still enforces path checks, run ownership, transaction consistency,
 index safety and remote embedding host authorization. An application cannot
@@ -67,13 +66,12 @@ isolate a process running with the same shell user permissions.
 
 ## Tools and resource
 
-Every tool except `wiki_write_init` requires an explicit `vault_label`. Every
-run-scoped tool requires both `vault_label` and `run_id`.
+Every tool requires a `vault_label`. Run-scoped tools also require `run_id`.
 
 | Tool | Arguments / effect |
 | --- | --- |
 | `wiki_read_search` | `vault_label`, `query`, optional `top_k`: hybrid search over published notes and sources of that vault |
-| `wiki_read_get` | `vault_label`, `id` and/or `path`: read one published entity |
+| `wiki_read_get` | Read a published note or source by `id`, `path`, or both. For navigation, pass `vault_label` and `path` only. Use `maps/` to list maps. Read a page with `index.md` or `maps/<name>.md`. |
 | `wiki_write_init` | `vault_label`, absolute `vault_path`: create/reuse vault + global registry mapping |
 | `wiki_write_ingest_next` | `vault_label`: open the next unclaimed inbox run, returning `vault_label` and `run_id` |
 | `wiki_write_allocate_id` | `vault_label`, `run_id`, `type`, optional `slug` |
@@ -99,11 +97,11 @@ an absolute or `~/...` path. To update a project's `.pi/pi-wiki.json`, use Pi's
 `/wiki-init <vault_label> <vault_path>` or
 `node scripts/init-vault.ts <vault_label> <vault_path> [--project <dir>]`.
 
-Initialisation validates both config files, the target directory and conflicts
-before writing, refuses non-empty or incomplete targets, preserves other vault
-entries and `server`, never promotes a linked label, is idempotent, locks the
-config files and target, journals its three writes and rolls back only what the
-attempt created. A process exit between writes is reconciled by the next init.
+MCP init locks and validates the registry and target before writing. It
+preserves other entries and server settings. The next init reconciles an
+interrupted attempt. Repeating the same label and path is safe. A successful
+init includes `verified: true` even when the project file is absent.
+Label and path conflicts return `isError: true`.
 
 ## Run identity and reconnect
 
@@ -138,15 +136,17 @@ operation at a time (claiming, id allocation, staging, commit, abandon,
 recovery, index maintenance and queries) and are not held across an agent
 session. Different vaults run in parallel. Locks are never deleted by timeout:
 a dead holder is detected by pid/process start proof. After waiting for a lock,
-Core re-reads the registry and project config and refuses a target whose label
-was remapped.
+Core re-reads the registry and refuses a target whose label was remapped.
 
-## Skill
+## Client skills
 
-Connecting this server exposes tools; it does not load a Skill. Copy
-[`skills/wiki/SKILL.md`](../skills/wiki/SKILL.md) into your client's project or
-user skill location so the model reads the project config and respects
-managed/linked access by convention.
+Connecting to MCP does not install skills. Copy the [wiki](../skills/wiki/SKILL.md)
+directory into your client's skills folder. For ingest, also copy the complete
+[wiki-ingest](../skills/wiki-ingest/SKILL.md) directory with its references.
+
+Standalone clients use the user's label directly. If no label was specified,
+offer choices from `wiki://libraries` or ask the user. Only read
+`.pi/pi-wiki.json` when the client explicitly uses a project's vault policy.
 
 ## Probes
 
