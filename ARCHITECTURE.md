@@ -168,9 +168,16 @@ for inspection.
   changes. Diagnostics include `code`, `file`, `field`, `message` and
   `suggestion`. Any error blocks publication. On success Core writes the
   files, copies the original without moving or deleting the inbox file,
-  updates the manifest and syncs the index. The `index` method also supports
-  a full rebuild. A commit marker in user runtime state prevents duplicate
-  publication and further staging.
+  rebuilds the manifest from stored Markdown and syncs the index. Queue
+  planning checks source notes on disk, including drafts and archived notes.
+  Removing a source makes its input eligible again. Only published notes
+  enter the search index. The `index` method also supports a full rebuild.
+- **Retry.** The journal binds the transaction to its original vault label and
+  canonical root. After successful sync, Core saves a receipt
+  for the run ID, label and canonical vault root before removing staging.
+  If saving fails, retrying the commit or running recovery completes this
+  step without republishing. Legacy receipts lacking vault identity cannot
+  establish that a run succeeded in this vault.
 - **Recover.** The transaction journal records hashes and the first backup
   of each replaced file. Recovery verifies stored originals against the
   input hash before use, then completes or rolls back the transaction.

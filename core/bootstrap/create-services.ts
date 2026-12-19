@@ -61,7 +61,7 @@ export async function createServices(options: {
 
   const vault = new MarkdownVault(root);
   const manifest = new ManifestJson(root);
-  const journal = new JsonTransactionJournal(root, config.paths.transactions);
+  const journal = new JsonTransactionJournal(root, config.paths.transactions, label, options.committedDir);
   const ledger = new IngestLedgerJson(root);
   const indexer = new QmdIndexer(join(root, config.index.database), config.retrieval.retrievers.vector, root);
   const stagingRoot = workspaceDir(root, config);
@@ -94,8 +94,6 @@ export async function createServices(options: {
     createWorkspace,
     listRuns,
     {
-      ...(options.committedDir ? { committedDir: options.committedDir } : {}),
-      schemaVersion: config.schema.version,
       maxLintRetries: config.ingest.max_lint_retries,
       maxAttempts: config.ingest.max_attempts,
       recoverIncompleteRuns: config.ingest.recover_incomplete_runs,

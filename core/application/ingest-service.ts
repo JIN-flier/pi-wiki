@@ -4,14 +4,15 @@
  * The skill/LLM decides knowledge; this service decides which inbox file is
  * next, identity, paths, publication order and what a crash leaves behind.
  * Nothing is published that staged lint has not approved, and no inbox file is
- * ever deleted or moved: the manifest and the ledger decide what is done.
+ * ever deleted or moved. Published sources and the ledger decide what is done.
  */
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   INDEX_DOC_PATH,
   MAP_LIST_PATH,
   isSafeRelativePath,
+  isUuidV7,
   knowledgePath,
   mapPath,
   newKnowledgeId,
@@ -39,14 +40,11 @@ import type {
   IngestWorkspace,
   StagedChange,
 } from "../ports/ingest-workspace.ts";
-import type { ManifestData, ManifestEntry, ManifestRepository } from "../ports/manifest-repository.ts";
+import type { ManifestRepository } from "../ports/manifest-repository.ts";
 import type { CommitJournal, JournalError, JournalFile, JournalStep, TransactionStore } from "../ports/transaction-store.ts";
 import type { VaultRepository } from "../ports/vault-repository.ts";
 
 export interface IngestConfig {
-  /** Directory for small committed-run markers used for idempotent commit retries. */
-  committedDir?: string;
-  schemaVersion: number;
   maxLintRetries: number;
   maxAttempts: number;
   recoverIncompleteRuns: boolean;
@@ -107,14 +105,14 @@ const OPEN_STATUSES: IngestState["status"][] = [
   "prepared",
   "processing",
   "validating",
-  "ready_to_commit",
+  "ready_to_commit", // Legacy staging state, still resumable.
 ];
 
 export class IngestService {
   /**
    * Hash per inbox file, kept while size and mtime are unchanged. `commit`
-   * re-hashes the input before publishing, so a stale entry here can only
-   * mis-order the queue, never publish bytes nobody read.
+   * re-hashes before publishing. A same-size edit preserving mtime can
+   * remain invisible to planning until this cache is discarded.
    */
   private readonly hashCache = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
 
@@ -184,7 +182,7 @@ export class IngestService {
 
     return planIngest({
       inbox,
-      ingested: await this.ingestedShas(inbox),
+      ingested: inbox.length ? await this.ingestedShas() : new Set<string>(),
       ledger: (await this.ledger.load()).entries,
       openRuns,
       maxAttempts: this.config.maxAttempts,
@@ -313,24 +311,17 @@ export class IngestService {
 
   /** Validate then publish. Refuses on any lint error or a changed input. */
   async commit(runId: string): Promise<CommitResult> {
-    let loaded: { workspace: IngestWorkspace; state: IngestState };
-    try {
-      loaded = await this.loadRun(runId);
-    } catch (error) {
-      if (error instanceof WikiError && error.code === "RUN_NOT_FOUND" && await this.wasCommitted(runId)) {
+    const workspace = await this.openRun(runId);
+    const state = await workspace?.readState();
+    if (!state || state.status === "committing" || state.status === "index_pending" || state.status === "committed") {
+      if (await this.journal.confirmCommitted(runId)) {
+        await this.cleanupPublication(runId, workspace);
         return { ok: true, run_id: runId, status: "committed", published: [], index_synced: true };
       }
-      throw error;
     }
-    const { workspace, state } = loaded;
-    if (state.status === "committed" || state.status === "index_pending") {
-      return {
-        ok: true,
-        run_id: state.run_id,
-        status: state.status,
-        published: [],
-        index_synced: state.status === "committed",
-      };
+    if (!workspace || !state) throw new WikiError("RUN_NOT_FOUND", `unknown ingest run for this vault: ${runId}`);
+    if (state.status === "index_pending") {
+      return { ok: true, run_id: runId, status: state.status, published: [], index_synced: false };
     }
     if (!OPEN_STATUSES.includes(state.status)) {
       return {
@@ -402,13 +393,12 @@ export class IngestService {
       throw new Error(`Original would overwrite the source note: ${source.target}`);
     }
 
-    const manifest = await this.manifest.load();
-    const contents = new Map<string, string>();
+    // Reject unreadable or unsafe manifest paths before publishing any files.
+    await this.manifest.load();
     const steps: JournalStep[] = [];
     for (const change of changes) {
       const text = await workspace.readCandidate(change.staged_path);
       if (text === null) throw new Error(`staged candidate ${change.staged_path} disappeared`);
-      contents.set(change.target, text);
       const before = await this.beforePublish(state.run_id, change.target);
       if ((change.action === "create") !== (before.before_sha256 === null)) {
         throw new Error(`Target changed during validation: ${change.target}`);
@@ -445,7 +435,7 @@ export class IngestService {
 
     try {
       await this.publishFiles(journal);
-      await this.mergeManifest(manifest, state, changes, contents);
+      await this.rebuildManifest();
     } catch (error) {
       // Keep the journal at "committing"; recovery finishes or undoes the run.
       state.error = messageOf(error);
@@ -481,12 +471,11 @@ export class IngestService {
       }
       try {
         const workspace = await this.openWorkspace(id);
-        const retry = journal.status === "index_pending" ||
-          (journal.status === "committed" && workspace && (await workspace.readState()).status === "index_pending");
+        const retry = journal.status === "index_pending";
         if (journal.status === "committing") {
           if (await this.canRollForward(journal)) {
             await this.publishFiles(journal);
-            await this.manifest.save(this.manifest.rebuild(await this.vault.snapshot()));
+            await this.rebuildManifest();
           } else {
             journal.status = "rolling_back";
             await this.journal.save(journal);
@@ -500,9 +489,11 @@ export class IngestService {
           if (!retry) report.completed.push(id);
           if (retry && synced) report.index_retried.push(id);
           if (!synced) report.index_pending.push(id);
-        } else {
-          if (journal.status === "committed") await workspace?.cleanup();
-          if (!this.config.keepTransactions) await this.journal.retire(id);
+        } else if (journal.status === "committed" && journal.vault_label) {
+          await this.journal.recordCommitted(id);
+          await this.cleanupPublication(id, workspace);
+        } else if (!this.config.keepTransactions) {
+          await this.journal.retire(id);
         }
       } catch (error) {
         report.errors.push({ run_id: id, error: messageOf(error) });
@@ -515,7 +506,8 @@ export class IngestService {
       if (!workspace) continue;
       const state = await workspace.readState();
       if (state.status === "committing" || state.status === "index_pending") {
-        report.errors.push({ run_id: runId, error: "Missing transaction journal" });
+        if (await this.journal.confirmCommitted(runId)) await workspace.cleanup();
+        else report.errors.push({ run_id: runId, error: "Missing transaction journal" });
       } else if (state.status === "committed") {
         await workspace.cleanup();
       } else if (OPEN_STATUSES.includes(state.status)) {
@@ -541,7 +533,7 @@ export class IngestService {
   }
 
   private async beforePublish(id: string, target: string): Promise<JournalFile> {
-    const hash = await fileDigest(this.vault.absolute(target));
+    const hash = await this.vault.digest(target);
     return {
       before_sha256: hash,
       backup_path: hash ? join(this.journal.backupDir(id), target) : undefined,
@@ -553,7 +545,7 @@ export class IngestService {
       if (await fileDigest(step.staged_path) !== step.sha256) return false;
     }
     for (const original of journal.originals) {
-      if (await fileDigest(this.vault.absolute(original.to)) === journal.input_sha256) continue;
+      if (await this.vault.digest(original.to) === journal.input_sha256) continue;
       if (await fileDigest(original.from) !== journal.input_sha256) return false;
     }
     return true;
@@ -561,7 +553,7 @@ export class IngestService {
 
   private async publishFiles(journal: CommitJournal): Promise<void> {
     for (const { file, target, source, sha256 } of journalFiles(journal)) {
-      const current = await fileDigest(this.vault.absolute(target));
+      const current = await this.vault.digest(target);
       if (current === sha256) continue;
       if (file.applied || current !== file.before_sha256) {
         throw new Error(`Target changed during recovery: ${target}`);
@@ -580,7 +572,7 @@ export class IngestService {
     const failures: string[] = [];
     for (const { file, target, sha256 } of journalFiles(journal)) {
       try {
-        const current = await fileDigest(this.vault.absolute(target));
+        const current = await this.vault.digest(target);
         if (current === file.before_sha256) continue;
         if (current !== null && current !== sha256) {
           throw new Error("cannot establish ownership of current bytes");
@@ -594,7 +586,7 @@ export class IngestService {
             beforeSha256: current,
           });
         }
-        if (await fileDigest(this.vault.absolute(target)) !== file.before_sha256) {
+        if (await this.vault.digest(target) !== file.before_sha256) {
           throw new Error("rollback did not restore the original bytes");
         }
       } catch (error) {
@@ -603,7 +595,7 @@ export class IngestService {
     }
     if (failures.length) throw new Error(failures.join("\n"));
     if (await this.manifest.findById(journal.source_id)) {
-      await this.manifest.save(this.manifest.rebuild(await this.vault.snapshot()));
+      await this.rebuildManifest();
     }
     if (workspace) {
       const state = await workspace.readState();
@@ -618,47 +610,9 @@ export class IngestService {
     if (!this.config.keepTransactions) await this.journal.retire(journal.run_id);
   }
 
-  private async mergeManifest(
-    current: ManifestData,
-    state: IngestState,
-    changes: StagedChange[],
-    contents: Map<string, string>,
-  ): Promise<void> {
-    const entries = new Map<string, ManifestEntry>();
-    for (const entry of [...current.sources, ...current.knowledge]) entries.set(entry.id, entry);
-
-    const sourceChange = changes.find((change) => change.kind === "source");
-    if (sourceChange) {
-      entries.set(state.source_id, {
-        id: state.source_id,
-        kind: "source",
-        path: sourceChange.target,
-        sha256: state.input_sha256,
-        ingested_at: new Date().toISOString().slice(0, 10),
-        schema_version: this.config.schemaVersion,
-      });
-    }
-
-    for (const change of changes) {
-      if (change.kind !== "knowledge") continue;
-      const parsed = parseMarkdown(contents.get(change.target) ?? "");
-      const id = parsed.frontmatter.id;
-      if (typeof id !== "string") continue;
-      entries.set(id, {
-        id,
-        kind: "knowledge",
-        path: change.target,
-        schema_version: this.config.schemaVersion,
-      });
-    }
-
-    const all = [...entries.values()];
-    await this.manifest.save({
-      schema_version: this.config.schemaVersion,
-      updated_at: new Date().toISOString(),
-      sources: all.filter((entry) => entry.kind === "source"),
-      knowledge: all.filter((entry) => entry.kind === "knowledge"),
-    });
+  private async rebuildManifest(): Promise<void> {
+    const snapshot = await this.vault.snapshot();
+    await this.manifest.save(this.manifest.rebuild(snapshot));
   }
 
   private async finish(journal: CommitJournal, workspace: IngestWorkspace | null): Promise<boolean> {
@@ -682,35 +636,14 @@ export class IngestService {
     journal.status = "committed";
     journal.updated_at = new Date().toISOString();
     await this.journal.save(journal);
-    await this.recordCommitted(journal.run_id);
-    await workspace?.cleanup();
-    if (!this.config.keepTransactions) await this.journal.retire(journal.run_id);
+    await this.journal.recordCommitted(journal.run_id);
+    await this.cleanupPublication(journal.run_id, workspace);
     return true;
   }
 
-  private async recordCommitted(runId: string): Promise<void> {
-    if (!this.config.committedDir) return;
-    try {
-      await mkdir(this.config.committedDir, { recursive: true });
-      await writeFile(
-        join(this.config.committedDir, `${runId}.json`),
-        `${JSON.stringify({ run_id: runId, status: "committed", committed_at: new Date().toISOString() })}\n`,
-        { encoding: "utf8", flag: "wx" },
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
-
-  private async wasCommitted(runId: string): Promise<boolean> {
-    if (!this.config.committedDir) return false;
-    try {
-      const parsed = JSON.parse(await readFile(join(this.config.committedDir, `${runId}.json`), "utf8")) as { run_id?: string; status?: string };
-      return parsed.run_id === runId && parsed.status === "committed";
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      return false;
-    }
+  private async cleanupPublication(id: string, workspace: IngestWorkspace | null): Promise<void> {
+    await workspace?.cleanup();
+    if (!this.config.keepTransactions) await this.journal.retire(id);
   }
 
   private async resolveTarget(
@@ -780,11 +713,15 @@ export class IngestService {
     throw new Error(`cannot find published knowledge ${id}`);
   }
 
-  private async loadRun(runId: string): Promise<{ workspace: IngestWorkspace; state: IngestState }> {
-    if (typeof runId !== "string" || runId.trim().length === 0) {
+  private openRun(runId: string): Promise<IngestWorkspace | null> {
+    if (typeof runId !== "string" || !isUuidV7(runId)) {
       throw new WikiError("RUN_NOT_FOUND", "run_id is required; Core does not remember or guess a current run");
     }
-    const workspace = await this.openWorkspace(runId);
+    return this.openWorkspace(runId);
+  }
+
+  private async loadRun(runId: string): Promise<{ workspace: IngestWorkspace; state: IngestState }> {
+    const workspace = await this.openRun(runId);
     if (!workspace) throw new WikiError("RUN_NOT_FOUND", `unknown ingest run for this vault: ${runId}`);
     return { workspace, state: await workspace.readState() };
   }
@@ -809,23 +746,10 @@ export class IngestService {
     }
   }
 
-  /**
-   * Every SHA256 the vault already holds. The manifest answers first; a file it
-   * does not know is checked against the published sources, so a lost or
-   * partial manifest cannot make ingested documents look new again.
-   */
-  private async ingestedShas(inbox: InboxFile[]): Promise<Set<string>> {
-    const ingested = new Set<string>();
-    for (const entry of (await this.manifest.load()).sources) {
-      if (entry.sha256) ingested.add(entry.sha256);
-    }
-    const hashed = inbox.flatMap((file) => ("sha256" in file ? [file.sha256] : []));
-    if (hashed.every((sha) => ingested.has(sha))) return ingested;
-    for (const source of (await this.vault.snapshot()).sources) {
-      const sha = source.frontmatter.sha256;
-      if (typeof sha === "string") ingested.add(sha);
-    }
-    return ingested;
+  private async ingestedShas(): Promise<Set<string>> {
+    // Visibility controls reads. Even a draft or archived source owns its input.
+    const { sources } = await this.vault.snapshot();
+    return new Set(sources.map(source => source.frontmatter.sha256));
   }
 
   /**

@@ -63,6 +63,7 @@ export interface VaultRepository extends PublishedReader {
   toRelative(pathOrRelative: string): string;
   snapshot(): Promise<VaultSnapshot>;
   read(relPath: string): Promise<VaultDocument | null>;
+  digest(relPath: string): Promise<string | null>;
   exists(relPath: string): Promise<boolean>;
   listInbox(): Promise<string[]>;
   publish(changes: VaultChange[], options?: PublishOptions): Promise<void>;

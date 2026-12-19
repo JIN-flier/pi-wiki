@@ -32,6 +32,9 @@ export type JournalStatus = "committing" | "rolling_back" | "index_pending" | "c
 
 export interface CommitJournal {
   run_id: string;
+  /** Older journals predate scoped receipts. */
+  vault_label?: string;
+  vault_root?: string;
   status: JournalStatus;
   created_at: string;
   updated_at: string;
@@ -48,6 +51,9 @@ export interface JournalError {
 }
 
 export interface TransactionStore {
+  recordCommitted(runId: string): Promise<void>;
+  /** Verify the receipt or restore it from a completed journal for this vault. */
+  confirmCommitted(runId: string): Promise<boolean>;
   backupDir(runId: string): string;
   begin(journal: CommitJournal): Promise<void>;
   save(journal: CommitJournal): Promise<void>;

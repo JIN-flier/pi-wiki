@@ -78,6 +78,10 @@ export class MarkdownVault implements VaultRepository {
     return isPublishedNavigation(parseMarkdown(text)) ? text : null;
   }
 
+  digest(relPath: string): Promise<string | null> {
+    return fileDigest(this.absolute(relPath));
+  }
+
   async exists(relPath: string): Promise<boolean> {
     try {
       await stat(this.absolute(relPath));

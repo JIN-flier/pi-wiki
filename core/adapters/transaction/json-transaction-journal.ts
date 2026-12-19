@@ -1,7 +1,8 @@
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { documentKind, isSafeRelativePath, isSourceId, stemBelongsToId } from "../../domain/identity.ts";
+import { documentKind, isUuidV7, isSafeRelativePath, isSourceId, stemBelongsToId } from "../../domain/identity.ts";
 import type { CommitJournal, JournalError, JournalFile, TransactionStore } from "../../ports/transaction-store.ts";
+import { WikiError } from "../../domain/errors.ts";
 import { writeJsonAtomic } from "../atomic-json.ts";
 import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
 
@@ -12,10 +13,52 @@ function isDigest(value: unknown): value is string {
 export class JsonTransactionJournal implements TransactionStore {
   private readonly dir: string;
   private readonly root: string;
+  private readonly label: string;
+  private readonly committedDir?: string;
 
-  constructor(root: string, dirName = ".wiki/transactions") {
+  constructor(root: string, dirName: string, label: string, committedDir?: string) {
+    this.label = label;
+    this.committedDir = committedDir;
     this.root = root;
     this.dir = join(root, dirName);
+  }
+
+  private async receipt(runId: string) {
+    if (!this.committedDir || !isUuidV7(runId)) return null;
+    const file = join(this.committedDir, runId + ".json");
+    try {
+      if (!(await lstat(file)).isFile()) throw new Error("Invalid commit receipt: " + file);
+      const value = JSON.parse(await readFile(file, "utf8"));
+      if (value?.run_id !== runId || value.status !== "committed") {
+        throw new Error("Invalid commit receipt: " + file);
+      }
+      return value.vault_label === this.label && value.vault_root === this.root;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  async confirmCommitted(runId: string): Promise<boolean> {
+    if (!isUuidV7(runId)) return false;
+    const existing = await this.receipt(runId);
+    if (existing !== null) return existing;
+    const journal = await this.read(runId);
+    if (journal?.status !== "committed" || !journal.vault_label) return false;
+    await this.recordCommitted(runId);
+    return true;
+  }
+
+  async recordCommitted(runId: string): Promise<void> {
+    if (!this.committedDir) return;
+    if (!isUuidV7(runId)) throw new Error("Invalid run ID for commit receipt");
+    const existing = await this.receipt(runId);
+    if (existing === true) return;
+    if (existing === false) throw new Error("Commit receipt belongs to another vault");
+    await writeJsonAtomic(join(this.committedDir, runId + ".json"), {
+      run_id: runId, vault_label: this.label, vault_root: this.root,
+      status: "committed", committed_at: new Date().toISOString(),
+    });
   }
 
   backupDir(runId: string): string {
@@ -36,7 +79,9 @@ export class JsonTransactionJournal implements TransactionStore {
 
   async save(journal: CommitJournal): Promise<void> {
     const dir = this.runDir(journal.run_id);
-    await writeJsonAtomic(assertConfinedAbsoluteSync(this.root, join(dir, "journal.json"), "transaction path"), journal);
+    await writeJsonAtomic(assertConfinedAbsoluteSync(this.root, join(dir, "journal.json"), "transaction path"), {
+      ...journal, vault_label: this.label, vault_root: this.root,
+    });
   }
 
   async read(runId: string): Promise<CommitJournal | null> {
@@ -49,6 +94,13 @@ export class JsonTransactionJournal implements TransactionStore {
     }
     const file = join(dir, "journal.json");
     const journal: CommitJournal = JSON.parse(await readFile(file, "utf8"));
+    if (journal && (journal.vault_label !== undefined || journal.vault_root !== undefined) &&
+        (journal.vault_label !== this.label || journal.vault_root !== this.root)) {
+      if (journal.status === "committed" || journal.status === "rolled_back") {
+        throw new WikiError("RUN_NOT_FOUND", `run ${runId} belongs to a different vault`);
+      }
+      throw new Error(`Cannot recover transaction ${runId} under a different vault identity`);
+    }
     const validFile = (entry: JournalFile, target: string) =>
       typeof target === "string" && isSafeRelativePath(target) &&
       (entry.before_sha256 === null
@@ -91,6 +143,8 @@ export class JsonTransactionJournal implements TransactionStore {
         const journal = await this.read(entry.name);
         if (journal) journals.push(journal);
       } catch (error) {
+        // A retained audit record from a previous label belongs to that label.
+        if (error instanceof WikiError && error.code === "RUN_NOT_FOUND") continue;
         errors.push({ run_id: entry.name, error: String(error) });
       }
     }

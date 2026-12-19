@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -41,10 +41,11 @@ test("business errors carry distinct codes and local diagnostics", async (t) => 
   const w = await world(t, { managed: [], linked: ["v"] });
   await expectCode(w.core.search({ query: "x" }), "INVALID_INPUT");
   await expectCode(w.core.search({ vault_label: "v", vault_labels: ["v"], query: "x" }), "AMBIGUOUS_SELECTION");
-  await expectCode(
+  const unknown = await expectCode(
     w.core.search({ vault_label: "missing", vault_labels: undefined, query: "x", project: { root: w.project } }),
     "UNKNOWN_LIBRARY",
   );
+  assert.doesNotMatch(unknown, /known labels/);
   await expectCode(
     w.core.lint({ vault_label: "v", scope: "staged", run_id: "nope", project: { root: w.project } }),
     "INVALID_INPUT",
@@ -123,21 +124,8 @@ test("selecting a label never authorizes remote embeddings; the host profile mus
   assert.ok(searched.hits.some((hit) => hit.id === id));
 });
 
-test("maintenance refuses a missing vault even after priming the write cache", async (t) => {
+async function stagedPaper(t: TestContext) {
   const w = await world(t);
-  const key = { vault_label: "v" };
-  await w.core.index(key);
-  await rm(w.vault, { recursive: true });
-  await expectCode(w.core.index(key), "UNAVAILABLE");
-  assert.equal(existsSync(w.vault), false);
-  await mkdir(w.vault);
-  await expectCode(w.core.index(key), "UNAVAILABLE");
-  assert.equal(existsSync(join(w.vault, ".wiki")), false);
-});
-
-test("commit is idempotent, a committed run refuses staging, and a repeated index failure keeps index_pending", async (t) => {
-  const w = await world(t);
-  await mkdir(join(w.vault, "inbox"), { recursive: true });
   await writeFile(join(w.vault, "inbox", "paper.md"), "# Paper\n\nBody of the paper.\n", "utf8");
   const project = { root: w.project };
   const run = await w.core.prepareNext({ vault_label: "v", project });
@@ -155,6 +143,113 @@ test("commit is idempotent, a committed run refuses staging, and a repeated inde
     }),
     project,
   });
+  return { w, run, project };
+}
+
+test("a stale manifest cannot hide an inbox file after its published source disappears", async (t) => {
+  const { w, run } = await stagedPaper(t);
+  const result = await w.core.commit({ vault_label: "v", run_id: run.run_id });
+  assert.equal(result.status, "committed");
+  await rm(join(w.vault, result.published[0]!));
+  const next = await w.core.prepareNext({ vault_label: "v" });
+  assert.equal(next.kind, "prepared");
+  assert.equal(next.input_sha256, run.input_sha256);
+});
+
+for (const status of ["draft", "archived"]) {
+  test(`a committed ${status} source stays private without requeueing its input`, async t => {
+    const { w, run } = await stagedPaper(t);
+    const key = { vault_label: "v", run_id: run.run_id };
+    const content = sourceMarkdown({
+      id: run.source_id, title: "Paper", sha256: run.input_sha256, originalFile: run.input_original_name,
+    }).replace("status: published", `status: ${status}`);
+    await w.core.stageWrite({ ...key, kind: "source", content });
+    assert.equal((await w.core.commit(key)).status, "committed");
+    await expectCode(w.core.read({ vault_label: "v", id: run.source_id }), "NOT_FOUND");
+    assert.equal((await w.core.prepareNext({ vault_label: "v" })).kind, "empty");
+  });
+}
+
+test("maintenance refuses a missing vault even after priming the write cache", async (t) => {
+  const w = await world(t);
+  const key = { vault_label: "v" };
+  await w.core.index(key);
+  await rm(w.vault, { recursive: true });
+  await expectCode(w.core.index(key), "UNAVAILABLE");
+  assert.equal(existsSync(w.vault), false);
+  await mkdir(w.vault);
+  await expectCode(w.core.index(key), "UNAVAILABLE");
+  assert.equal(existsSync(join(w.vault, ".wiki")), false);
+});
+
+test("commit retries are scoped to both label and canonical vault root", async (t) => {
+  const { w, run } = await stagedPaper(t);
+  const key = { vault_label: "v", run_id: run.run_id };
+  assert.equal((await w.core.commit(key)).status, "committed");
+  const other = await makeMinimalVault(t, w.base, "other");
+  await writeRegistry(w.home, { v: w.vault, other });
+  await expectCode(w.core.commit({ ...key, vault_label: "other" }), "RUN_NOT_FOUND");
+  await writeRegistry(w.home, { v: other });
+  await expectCode(w.core.commit(key), "RUN_NOT_FOUND");
+  await writeRegistry(w.home, { renamed: w.vault });
+  await expectCode(w.core.commit({ ...key, vault_label: "renamed" }), "RUN_NOT_FOUND");
+});
+
+test("a legacy or linked receipt cannot prove a commit", async (t) => {
+  const { w, run } = await stagedPaper(t);
+  const key = { vault_label: "v", run_id: run.run_id };
+  assert.equal((await w.core.commit(key)).status, "committed");
+  const receipt = join(w.home, ".pi/pi-wiki/committed", `${run.run_id}.json`);
+  const copy = join(w.home, "copy.json");
+  await writeFile(copy, await readFile(receipt));
+  await writeFile(receipt, JSON.stringify({ run_id: run.run_id, status: "committed" }));
+  await expectCode(w.core.commit(key), "RUN_NOT_FOUND");
+  await rm(receipt);
+  await symlink(copy, receipt);
+  await assert.rejects(w.core.commit(key), /Invalid commit receipt/);
+});
+
+for (const action of ["prepare", "commit"]) {
+  test(`a failed receipt write is repaired after restart via ${action}`, async (t) => {
+    const { w, run } = await stagedPaper(t);
+    const key = { vault_label: "v", run_id: run.run_id };
+    const blocked = join(w.home, ".pi/pi-wiki/committed");
+    await writeFile(blocked, "obstruction");
+    await assert.rejects(w.core.commit(key), /EEXIST|ENOTDIR/);
+    const before = await readFile(join(w.vault, ".wiki/manifest.json"));
+    w.core.close();
+    await rm(blocked);
+    const restarted = createWikiCore({ home: w.home });
+    t.after(() => restarted.close());
+    if (action === "prepare") assert.equal((await restarted.prepareNext({ vault_label: "v" })).kind, "empty");
+    const retry = await restarted.commit(key);
+    assert.equal(retry.status, "committed");
+    assert.deepEqual(retry.published, []);
+    assert.equal((await restarted.commit(key)).status, "committed");
+    assert.deepEqual(await readFile(join(w.vault, ".wiki/manifest.json")), before);
+  });
+}
+
+test("receipt repair uses the original vault identity even if staging is no longer visible", async t => {
+  const { w, run } = await stagedPaper(t);
+  const key = { vault_label: "v", run_id: run.run_id };
+  const blocked = join(w.home, ".pi/pi-wiki/committed");
+  await writeFile(blocked, "obstruction");
+  await assert.rejects(w.core.commit(key), /EEXIST|ENOTDIR/);
+  await rm(blocked);
+  await writeRegistry(w.home, { renamed: w.vault });
+  await expectCode(w.core.commit({ ...key, vault_label: "renamed" }), "RUN_NOT_FOUND");
+  await writeRegistry(w.home, { v: w.vault });
+  await writeFile(join(w.vault, ".wiki/config.yaml"), "paths: { staging: .wiki/other-staging }");
+  assert.equal((await w.core.prepareNext({ vault_label: "v" })).kind, "empty");
+  assert.equal((await w.core.commit(key)).status, "committed");
+  await writeFile(join(w.vault, ".wiki/config.yaml"), "{}");
+  assert.equal((await w.core.prepareNext({ vault_label: "v" })).kind, "empty");
+  assert.equal((await w.core.commit(key)).status, "committed");
+});
+
+test("commit is idempotent and a committed run refuses staging", async (t) => {
+  const { w, run, project } = await stagedPaper(t);
   const committed = await w.core.commit({ vault_label: "v", run_id: run.run_id, project });
   assert.equal(committed.ok, true, committed.error);
   assert.equal(committed.status, "committed");
@@ -176,38 +271,30 @@ test("commit is idempotent, a committed run refuses staging, and a repeated inde
     }),
     "RUN_NOT_FOUND",
   );
+});
 
-  // New run whose index sync fails stays index_pending; repeating commit does not republish files.
-  await writeFile(join(w.vault, "inbox", "second.md"), "# Second\n\nSecond body.\n", "utf8");
-  const run2 = await w.core.prepareNext({ vault_label: "v", project });
-  if (run2.kind !== "prepared") throw new Error("expected second prepared run");
-  await w.core.stageWrite({
-    vault_label: "v",
-    run_id: run2.run_id,
-    kind: "source",
-    action: "create",
-    content: sourceMarkdown({
-      id: run2.source_id,
-      title: "Second",
-      sha256: run2.input_sha256,
-      originalFile: run2.input_original_name,
-    }),
-    project,
-  });
+test("pending commit does not republish and repeated recovery retries the index", async (t) => {
+  const { w, run, project } = await stagedPaper(t);
   const { QmdIndexer } = await import("../core/adapters/qmd/qmd-indexer.ts");
-  const originalSync = QmdIndexer.prototype.sync;
-  QmdIndexer.prototype.sync = async () => { throw new Error("index unavailable"); };
-  t.after(() => { QmdIndexer.prototype.sync = originalSync; });
-  const pending = await w.core.commit({ vault_label: "v", run_id: run2.run_id, project });
+  const sync = t.mock.method(QmdIndexer.prototype, "sync", async () => { throw new Error("index unavailable"); });
+  const pending = await w.core.commit({ vault_label: "v", run_id: run.run_id, project });
   assert.equal(pending.ok, true);
   assert.equal(pending.status, "index_pending");
   assert.equal(pending.index_synced, false);
-  QmdIndexer.prototype.sync = originalSync;
-  const pendingAgain = await w.core.commit({ vault_label: "v", run_id: run2.run_id, project });
+  const pendingAgain = await w.core.commit({ vault_label: "v", run_id: run.run_id, project });
   assert.equal(pendingAgain.status, "index_pending");
   assert.deepEqual(pendingAgain.published, []);
-  const stateFile = join(w.vault, ".wiki", "staging", `ingest-${run2.run_id}`, "state.json");
-  assert.equal(existsSync(stateFile), true, "index_pending keeps its run for recovery");
+  assert.equal(sync.mock.callCount(), 1);
+  const stateFile = join(w.vault, ".wiki", "staging", `ingest-${run.run_id}`, "state.json");
+  for (let round = 0; round < 2; round++) {
+    assert.equal((await w.core.prepareNext({ vault_label: "v", project })).kind, "empty");
+    assert.equal(sync.mock.callCount(), round + 2);
+    assert.equal(JSON.parse(await readFile(stateFile, "utf8")).status, "index_pending");
+  }
+  sync.mock.restore();
+  await w.core.prepareNext({ vault_label: "v", project });
+  assert.equal(existsSync(stateFile), false);
+  assert.equal((await w.core.commit({ vault_label: "v", run_id: run.run_id, project })).status, "committed");
 });
 
 test("read-only Core operations do not repair content, recover journals or rebuild indexes", async (t) => {
@@ -255,4 +342,3 @@ test("read-only Core operations do not repair content, recover journals or rebui
   assert.equal(await readFile(join(journalDir, "journal.json"), "utf8"), before, "read-only calls did not recover or rewrite the journal");
   assert.equal(existsSync(join(journalDir, "journal.json")), true);
 });
-

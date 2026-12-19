@@ -100,23 +100,4 @@ export class ManifestJson implements ManifestRepository {
       knowledge,
     };
   }
-
-  /** Overlay freshly committed entries without discarding unrelated ones. */
-  static merge(
-    current: ManifestData,
-    additions: ManifestEntry[],
-    removals: string[] = [],
-  ): ManifestData {
-    const merged = new Map<string, ManifestEntry>();
-    for (const entry of [...current.sources, ...current.knowledge]) merged.set(entry.id, entry);
-    for (const id of removals) merged.delete(id);
-    for (const entry of additions) merged.set(entry.id, entry);
-    const entries = [...merged.values()];
-    return {
-      schema_version: SCHEMA_VERSION,
-      updated_at: new Date().toISOString(),
-      sources: entries.filter((entry) => entry.kind === "source"),
-      knowledge: entries.filter((entry) => entry.kind === "knowledge"),
-    };
-  }
 }
