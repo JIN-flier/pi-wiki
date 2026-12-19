@@ -11,6 +11,7 @@ import { readRegistryDisk } from "../core/bootstrap/registry.ts";
 import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
 import { isInitialisedVault } from "../core/domain/vault-layout.ts";
 import { runInit } from "../core/application/vault-init.ts";
+import { inspectIndex } from "../core/adapters/qmd/qmd-database.ts";
 import { registerInitCommand } from "../commands/wiki-init.ts";
 import { commandContext, fakePi } from "./helpers/pi.ts";
 import { hashTree, knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
@@ -25,7 +26,9 @@ async function scratch(t: TestContext, prefix = "pi-wiki-init-"): Promise<string
 }
 
 async function shippedFiles() {
-  return (await hashTree(TEMPLATE_ROOT)).filter(({ path }) => !path.startsWith(".wiki/") || path === ".wiki/config.yaml");
+  return (await hashTree(TEMPLATE_ROOT)).filter(
+    ({ path }) => !path.startsWith(".wiki/") || path === ".wiki/config.yaml" || path === ".wiki/index.db",
+  );
 }
 
 async function files(dir: string, out: string[] = [], root = dir): Promise<string[]> {
@@ -58,7 +61,7 @@ test("Pi /wiki-init takes explicit label and path and updates both configs", asy
   assert.match(notices[0] ?? "", /verified: true/);
   const root = join(project, "knowledge");
   assert.equal(isInitialisedVault(root), true);
-  assert.equal(existsSync(join(root, ".wiki", "index.db")), false);
+  assert.equal(existsSync(join(root, ".wiki", "index.db")), true);
   const registry = await readFile(join(home, ".pi", "pi-wiki.yaml"), "utf8");
   assert.match(registry, /review-notes:/);
   assert.match(registry, /knowledge/);
@@ -88,11 +91,10 @@ test("the initialised directory equals the shipped template and holds no runtime
   assert.deepEqual(await hashTree(root), await shippedFiles());
 });
 
-test("derived files in the template working tree are never copied", async (t) => {
+test("derived runtime files in the template working tree are never copied", async (t) => {
   const template = await scratch(t, "pi-wiki-template-");
   await cp(TEMPLATE_ROOT, template, { recursive: true });
   await mkdir(join(template, ".wiki", "staging"), { recursive: true });
-  await writeFile(join(template, ".wiki", "index.db"), "stale index", "utf8");
   await writeFile(join(template, ".wiki", "manifest.json"), "{}", "utf8");
   await writeFile(join(template, ".wiki", "ingest-ledger.json"), "{}", "utf8");
   await writeFile(join(template, ".wiki", "staging", "leftover.json"), "{}", "utf8");
@@ -101,6 +103,21 @@ test("derived files in the template working tree are never copied", async (t) =>
   const result = await runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home, templateRoot: template });
   assert.equal(result.vault_status, "created");
   assert.deepEqual(await hashTree(target), await shippedFiles());
+});
+
+test("a freshly initialised vault ships a ready empty search index", async (t) => {
+  const home = await makeHome(t);
+  await writeRegistry(home, {});
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const root = join(project, "knowledge");
+  assert.equal(inspectIndex(join(root, ".wiki", "index.db"), root).status, "ready");
+  const result = await core.search({ query: "anything", project: { root: project } });
+  assert.deepEqual(result.hits, []);
+  assert.ok(!result.notices.some((notice) => /degraded|missing/i.test(notice)), JSON.stringify(result.notices));
 });
 
 test("a non-empty directory is refused with diagnostics and left untouched", async (t) => {

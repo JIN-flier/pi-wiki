@@ -6,13 +6,15 @@ import { test } from "node:test";
 import { createServices } from "../core/bootstrap/create-services.ts";
 import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
 import { runInit } from "../core/application/vault-init.ts";
+import { inspectIndex } from "../core/adapters/qmd/qmd-database.ts";
 import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
 
 test("template holds the whole vault and nothing else", async () => {
   const entries = (await readdir(TEMPLATE_ROOT)).sort();
   assert.deepEqual(entries, [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
   assert.ok((await readdir(join(TEMPLATE_ROOT, "wiki"))).includes("concepts"));
-  assert.ok((await readdir(join(TEMPLATE_ROOT, ".wiki"))).includes("config.yaml"));
+  assert.deepEqual((await readdir(join(TEMPLATE_ROOT, ".wiki"))).sort(), ["config.yaml", "index.db"]);
+  assert.equal(inspectIndex(join(TEMPLATE_ROOT, ".wiki", "index.db"), TEMPLATE_ROOT).status, "ready");
 });
 
 test("a copied template is a working vault: lint passes and an ingest commits", async (t) => {

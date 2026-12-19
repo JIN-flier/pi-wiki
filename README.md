@@ -162,8 +162,8 @@ target project file:
    user-level registry only and says that no project file was updated. Use Pi or
    `scripts/init-vault.ts` for project-level init.
 
-Template copy excludes derived runtime state: index, manifest, ledger, staging,
-transactions. Allowed pre-existing tooling entries `.git`, `.pi` and `.agent`
+Template copy ships `.wiki/config.yaml` and the empty `.wiki/index.db`, and
+excludes derived runtime state: manifest, ledger, staging, transactions. Allowed pre-existing tooling entries `.git`, `.pi` and `.agent`
 do not block init and are not touched.
 
 ## Guarantees and how they are enforced

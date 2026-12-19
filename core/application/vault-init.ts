@@ -47,6 +47,8 @@ import { existsSync } from "node:fs";
 import { isInitialisedVault } from "../domain/vault-layout.ts";
 
 const NON_BLOCKING_ENTRIES = new Set([".git", ".pi", ".agent"]);
+/** `.wiki` template entries that init copies; the rest is vault runtime state. */
+const TEMPLATE_WIKI_ENTRIES = new Set(["config.yaml", "index.db"]);
 
 export type InitSource = "pi" | "mcp" | "cli";
 
@@ -201,7 +203,7 @@ async function copyTemplateTracked(templateRoot: string, target: string): Promis
 async function copyTemplateContents(source: string, destination: string, prefix: string): Promise<void> {
   for (const entry of (await readdir(source, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (prefix === ".wiki" && entry.name !== "config.yaml") continue;
+    if (prefix === ".wiki" && !TEMPLATE_WIKI_ENTRIES.has(entry.name)) continue;
     if (entry.isSymbolicLink()) {
       throw new WikiError("CONFLICT", `template must not contain symbolic links: ${join(source, entry.name)}`);
     }
