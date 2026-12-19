@@ -1,8 +1,9 @@
 # Knowledge schema
 
-All knowledge shares one frontmatter and differs by `type`. The authoritative
-machine schema is `resources/schemas/knowledge.schema.yaml`; this file explains
-how to fill it.
+All knowledge shares one frontmatter and differs by `type`. Use the fields
+and type-specific sections below to author knowledge notes; no repository
+checkout is required. Validate candidates with staged lint and correct
+the reported issues before committing.
 
 ## Frontmatter
 
