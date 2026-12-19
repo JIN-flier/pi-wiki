@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { registerQueryCommand } from "../commands/wiki-query.ts";
 import { createWikiCore } from "../core/application/core.ts";
+import { MarkdownVault } from "../core/adapters/markdown/markdown-vault.ts";
 import { QmdRetriever } from "../core/adapters/qmd/qmd-retriever.ts";
 import { WikiRetriever } from "../core/adapters/retrieval/wiki-retriever.ts";
 import { readTools } from "../mcp/tools/read.ts";
@@ -100,15 +101,53 @@ test("Pi and MCP search respect fused_top_k and explicit overrides", async (t) =
   assert.equal("default" in input.properties.top_k, false);
 });
 
+test("Core and the command reject invalid hit limits without running a search", async (t) => {
+  const { core, project } = await world(t);
+  for (const top_k of [0, -1, 0.5, NaN, Infinity]) {
+    await assert.rejects(core.search({ query: "Narwhal", vault_label: "test", top_k }), { code: "INVALID_INPUT" });
+  }
+  const { pi, commands, notices, sent } = fakePi();
+  registerQueryCommand(pi as never, core);
+  for (const option of ["--top-k=0", "--top-k 0", "-k 0.5", "--top-k", "--top-k=-1"]) {
+    await commands.get("wiki-query")!.handler(`Narwhal ${option}`, commandContext(project, notices));
+    assert.match(notices.pop() ?? "", /top_k must be a positive integer/);
+  }
+  assert.deepEqual(sent, []);
+});
+
+test("a single vault keeps its own context budget and wiki traversal obeys maxNodes", async (t) => {
+  const { core, root } = await world(t);
+  await seedVault(root, Array.from({ length: 5 }, () => note("observation ".repeat(510))), { index: false });
+  const result = await core.search({ query: "Narwhal", vault_label: "test" });
+  assert.equal(result.context.used.length, 5);
+  assert.deepEqual(result.context.truncated, []);
+  const wiki = new WikiRetriever(new MarkdownVault(root), { maxNodes: 1 });
+  assert.equal((await wiki.search("Narwhal", { topK: 10 })).length, 1);
+});
+
+test("a server restart notice does not turn a successful empty search into a failure", async (t) => {
+  const { home, root } = await world(t);
+  await seedVault(root, [note("An observation.")]);
+  const core = createWikiCore({ home, activePort: 43128 });
+  t.after(() => core.close());
+  const search = readTools(core).find((tool) => tool.name === "wiki_read_search")!;
+  const result = await search.run({ vault_label: "test", query: "xylophone" });
+  assert.match(result.text, /Restart/);
+  assert.match(result.text, /No retrieval hits/);
+  assert.doesNotMatch(result.text, /incomplete/);
+});
+
 test("retrieval failures stay distinct from a successful empty search", async (t) => {
   const { query, report } = await searchFixture(t);
   const empty = await query("xylophone");
+  assert.equal((empty.local.details as { status: string }).status, "ok");
   assert.match(empty.remote.text, /No retrieval hits/);
   assert.match(empty.notices, /No retrieval hits/);
 
   t.mock.method(QmdRetriever.prototype, "search", async () => { throw new Error("index offline"); });
   assert.equal((await report())?.status, "degraded");
   const partial = await query("Narwhal");
+  assert.equal((partial.local.details as { status: string }).status, "degraded");
   for (const text of [partial.prompt, partial.remote.text]) {
     assert.match(text, /observation/);
     assert.match(text, /index offline/);
@@ -132,18 +171,26 @@ test("retrieval failures stay distinct from a successful empty search", async (t
   assert.doesNotMatch(failed.prompt, /no basis/);
 });
 
+test("an unreadable config is a configuration error on every Core entry", async (t) => {
+  const { core, root } = await world(t);
+  const config = join(root, ".wiki", "config.yaml");
+  await rm(config);
+  await mkdir(config);
+  const result = await core.search({ query: "q", vault_label: "test" });
+  assert.equal(result.issues[0]?.code, "CONFIG_INVALID");
+  assert.match(result.issues[0]!.message, /config\.yaml.*EISDIR/);
+  await assert.rejects(core.read({ vault_label: "test", path: "index.md" }), { code: "INVALID_CONFIG" });
+  await assert.rejects(core.index({ vault_label: "test" }), { code: "INVALID_CONFIG" });
+});
+
 test("an invalid sole vault reports the config path instead of suggesting init", async (t) => {
-  const home = await makeHome(t);
-  const base = await tempDir(t, "pi-wiki-search-bad-");
-  const root = await makeMinimalVault(t, base, "vault");
+  const { core, root, project } = await world(t);
   await writeFile(join(root, ".wiki/config.yaml"), "ingest: [");
-  await writeRegistry(home, { test: root });
-  const project = join(home, "project");
-  await mkdir(project, { recursive: true });
-  await writeProjectConfig(project, { managed: ["test"] });
-  const core = createWikiCore({ home });
-  t.after(() => core.close());
-  const { pi, commands, notices } = fakePi();
+  const { pi, tools, commands, notices } = fakePi();
+  registerStagingTools(pi as never, core);
+  const local = await tools.get("wiki_search")!.execute("1", { vault_label: "test", query: "Narwhal" }, undefined, undefined, toolContext(project));
+  assert.equal((local.details as { status: string }).status, "failed");
+  assert.match(local.content[0]!.text, /Retrieval unavailable/);
   registerQueryCommand(pi as never, core);
   await commands.get("wiki-query")!.handler("Narwhal", commandContext(project, notices));
   assert.ok(notices.join("\n").includes(join(root, ".wiki", "config.yaml")));

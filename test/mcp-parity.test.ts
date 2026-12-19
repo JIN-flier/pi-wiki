@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { Value } from "typebox/value";
 import { createWikiCore } from "../core/application/core.ts";
 import { registerLintTool } from "../tools/wiki-lint.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
@@ -84,31 +85,41 @@ test("MCP adds only wiki_write_init beyond the Pi tool surface", async (t) => {
   assert.deepEqual([...mcpNames].sort(), [...expected].sort());
 });
 
-test("read-only flags are accurate on both surfaces", async (t) => {
+test("MCP tools advertise the expected read-only flags", async (t) => {
   const core = await makeCore(t);
   for (const tool of readTools(core)) assert.equal(tool.mutates, false, `${tool.name} must be read-only`);
   const readOnlyOnWrite = writeTools(core).filter((tool) => !tool.mutates).map((tool) => tool.name).sort();
   assert.deepEqual(readOnlyOnWrite, ["wiki_write_lint", "wiki_write_stage_list", "wiki_write_stage_read"]);
 });
 
-test("every MCP tool except init requires vault_label; run-scoped tools require run_id", async (t) => {
+test("every MCP tool requires vault_label and run-scoped tools require run_id", async (t) => {
   const core = await makeCore(t);
+  const runScoped = new Set([
+    "wiki_write_allocate_id",
+    "wiki_write_stage_write",
+    "wiki_write_stage_read",
+    "wiki_write_stage_list",
+    "wiki_write_commit",
+    "wiki_write_abandon",
+  ]);
   for (const tool of [...readTools(core), ...writeTools(core)]) {
-    const props = (tool.input as { properties?: Record<string, unknown>; required?: string[] }).properties ?? {};
-    if (tool.name !== "wiki_write_init") {
-      assert.ok("vault_label" in props, `${tool.name} lacks vault_label`);
-    }
-    if (
-      [
-        "wiki_write_allocate_id",
-        "wiki_write_stage_write",
-        "wiki_write_stage_read",
-        "wiki_write_stage_list",
-        "wiki_write_commit",
-        "wiki_write_abandon",
-      ].includes(tool.name)
-    ) {
-      assert.ok("run_id" in props, `${tool.name} lacks run_id`);
+    const { properties, required } = tool.input as { properties: Record<string, unknown>; required: string[] };
+    const fields = runScoped.has(tool.name) ? ["vault_label", "run_id"] : ["vault_label"];
+    for (const field of fields) {
+      assert.ok(field in properties, tool.name + " lacks " + field);
+      assert.ok(required.includes(field), tool.name + " must require " + field);
     }
   }
+});
+
+test("search and lint schemas reject invalid limits and scopes", async (t) => {
+  const core = await makeCore(t);
+  const search = readTools(core).find((tool) => tool.name === "wiki_read_search")!;
+  const lint = writeTools(core).find((tool) => tool.name === "wiki_write_lint")!;
+  const args = { vault_label: "test", query: "q" };
+  assert.ok(Value.Check(search.input, { ...args, top_k: 1 }));
+  for (const top_k of [0, -1, 0.5]) assert.equal(Value.Check(search.input, { ...args, top_k }), false);
+  const invalid = { vault_label: "test", scope: "typo" };
+  assert.equal(Value.Check(lint.input, invalid), false);
+  await assert.rejects(lint.run(invalid), { code: "INVALID_INPUT" });
 });

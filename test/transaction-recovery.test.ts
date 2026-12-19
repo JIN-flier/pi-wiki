@@ -136,24 +136,29 @@ test("a failed final journal write leaves rollback retryable even if the candida
   assert.equal(await readFile(index, "utf8"), before);
 });
 
-test("legacy journal with missing preimage hashes cannot overwrite edited files", async (t) => {
-  const { services, id, index, backup, ingest, interrupt } = await prepare(t);
-  await interrupt();
-  const legacy = await services.journal.read(id);
-  assert.ok(legacy);
-  for (const step of legacy.steps) {
-    delete step.sha256;
-    delete step.before_sha256;
-    delete step.applied;
-  }
-  await services.journal.save(legacy);
-  await writeFile(index, "my work");
-  const report = await ingest.recover();
-  assert.deepEqual(report.completed, []);
-  assert.match(report.errors[0]!.error, /index.md/);
-  assert.equal(await readFile(index, "utf8"), "my work");
-  assert.equal(await readFile(backup, "utf8"), before);
-});
+for (const [entries, field] of [
+  ["steps", "sha256"],
+  ["steps", "before_sha256"],
+  ["originals", "before_sha256"],
+] as const) {
+  test(`recovery rejects missing ${entries}.${field} before touching files`, async (t) => {
+    const { id, journal, index, backup, ingest, interrupt } = await prepare(t);
+    await interrupt();
+    const damaged = JSON.parse(await readFile(journal, "utf8"));
+    delete damaged[entries][0][field];
+    const bytes = JSON.stringify(damaged);
+    await writeFile(journal, bytes);
+    await writeFile(index, "my work");
+    const report = await ingest.recover();
+    assert.deepEqual(report.completed, []);
+    assert.deepEqual(report.rolled_back, []);
+    assert.equal(report.errors[0]?.run_id, id);
+    assert.match(report.errors[0]!.error, /Invalid transaction journal/);
+    assert.equal(await readFile(journal, "utf8"), bytes);
+    assert.equal(await readFile(index, "utf8"), "my work");
+    assert.equal(await readFile(backup, "utf8"), before);
+  });
+}
 
 test("missing and malformed journals are reported beside a healthy recovery", async (t) => {
   const { services, id, ingest, journal, backup, staged, interrupt } = await prepare(t);
@@ -165,8 +170,9 @@ test("missing and malformed journals are reported beside a healthy recovery", as
   await assert.rejects(ingest.plan(), new RegExp(id));
   assert.equal(await readFile(backup, "utf8"), before);
   assert.ok(await readFile(staged));
-  for (const damage of [{ steps: [] }, { originals: [] }]) {
-    await writeFile(journal, JSON.stringify({ ...JSON.parse(healthy.toString()), ...damage }));
+  const parsed = JSON.parse(healthy.toString());
+  for (const damage of [{ steps: [] }, { originals: [] }, { input_sha256: [parsed.input_sha256] }]) {
+    await writeFile(journal, JSON.stringify({ ...parsed, ...damage }));
     const bad = await ingest.recover();
     assert.deepEqual(bad.completed, []);
     assert.equal(bad.errors[0]?.run_id, id);

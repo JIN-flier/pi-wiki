@@ -115,10 +115,12 @@ test("selecting a label never authorizes remote embeddings; the host profile mus
   const denied = await w.core.index({ vault_label: "v", action: "sync", project: { root: w.project } });
   assert.match(denied.vectorError ?? "", /Remote model not authorized for this library/);
   const searched = await w.core.search({ vault_label: "v", query: "Remote Note", project: { root: w.project } });
-  const warnings = searched.reports.flatMap((report) => report.failures ?? []).map((failure) => failure.message);
-  // Vector failure degrades only the vector channel; the answer still exists through BM25/wiki.
+  assert.equal(searched.reports.length, 1);
+  assert.equal(searched.reports[0]!.status, "degraded");
+  assert.deepEqual(searched.reports[0]!.failures, [
+    { retriever: "vector", message: "Remote model not authorized for this library" },
+  ]);
   assert.ok(searched.hits.some((hit) => hit.id === id));
-  assert.ok(warnings.every((message) => !/authorized/i.test(message) || /Remote model not authorized/.test(message)));
 });
 
 test("commit is idempotent, a committed run refuses staging, and a repeated index failure keeps index_pending", async (t) => {

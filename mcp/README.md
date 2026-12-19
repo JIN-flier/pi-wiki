@@ -10,9 +10,7 @@ node mcp/serve-http.ts
 The endpoint is fixed at `http://127.0.0.1:43127/mcp`. Change the port in
 `~/.pi/pi-wiki.yaml` (`server.port`, 1 to 65535) and restart the process.
 The first start requires a valid `~/.pi/pi-wiki.yaml`; an empty `vaults: {}`
-registry is valid. There is no STDIO server, no `--project`, no `--allow-linked`
-and no `PI_WIKI_ROOT`. Passing an old flag or environment variable exits with a
-migration message.
+registry is valid. Start the server without arguments.
 
 ## Configuration
 
@@ -24,9 +22,9 @@ server:
   port: 43127
 vaults:
   review-notes:
-    path: /home/flier/work/review/knowledge
+    path: ~/work/review/knowledge
   shared:
-    path: /home/flier/knowledge/shared
+    path: ~/knowledge/shared
 ```
 
 Labels match `[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?`. Paths may be absolute,

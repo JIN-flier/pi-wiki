@@ -366,32 +366,29 @@ test("Host, Origin, path and size validation reject bad requests", async (t) => 
   await server.stop();
 });
 
-test("startup rejects old flags, old env, missing config, invalid config and an occupied port", async (t) => {
+test("startup rejects unknown arguments, missing and invalid configuration before listening", async (t) => {
   const home = await makeHome(t);
-  const port = await freePort();
+  const invalidFlag = startCli(home, "--unknown");
+  assert.equal(invalidFlag.status, 1);
+  assert.match(invalidFlag.stderr, /unknown argument: --unknown/);
 
-  const oldFlag = spawnSyncStdout(process.execPath, [SERVE_HTTP, "--project", "/tmp/x"], home);
-  assert.equal(oldFlag.status, 1);
-  assert.match(oldFlag.stderr, /--project is no longer supported/);
-  const oldLinked = spawnSyncStdout(process.execPath, [SERVE_HTTP, "--allow-linked"], home);
-  assert.equal(oldLinked.status, 1);
-  assert.match(oldLinked.stderr, /--allow-linked is no longer supported/);
-  const oldEnv = spawnSyncStdout(process.execPath, [SERVE_HTTP], home, { PI_WIKI_ROOT: "/tmp/x" });
-  assert.equal(oldEnv.status, 1);
-  assert.match(oldEnv.stderr, /PI_WIKI_ROOT is no longer supported/);
-  const missing = spawnSyncStdout(process.execPath, [SERVE_HTTP], home);
+  const missing = startCli(home);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /pi-wiki\.yaml is missing/);
 
   await mkdir(join(home, ".pi"), { recursive: true });
   await writeFile(join(home, ".pi", "pi-wiki.yaml"), "version: 1\nvaults: [\n", "utf8");
-  const invalid = spawnSyncStdout(process.execPath, [SERVE_HTTP], home);
+  const invalid = startCli(home);
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /INVALID_CONFIG|invalid YAML/);
+});
 
+test("startup rejects an occupied port", async (t) => {
+  const home = await makeHome(t);
+  const port = await freePort();
   await writeRegistry(home, {}, port);
   const first = await startServerProcess(t, { home, port });
-  const occupied = spawnSyncStdout(process.execPath, [SERVE_HTTP], home);
+  const occupied = startCli(home);
   assert.equal(occupied.status, 1);
   assert.match(occupied.stderr, new RegExp(`port ${port} is already in use`));
   await first.stop();
@@ -467,21 +464,12 @@ test("a client abort does not cancel work already handed to Core", async (t) => 
   assert.equal(completed, true, "Core work continues after the client disconnects");
 });
 
-function spawnSyncStdout(
-  command: string,
-  args: string[],
-  home: string,
-  env: NodeJS.ProcessEnv = {},
-): { status: number | null; stdout: string; stderr: string } {
-  return spawnSyncRaw(command, args, { ...process.env, HOME: home, ...env });
+function startCli(home: string, ...args: string[]) {
+  const result = spawnSync(process.execPath, [SERVE_HTTP, ...args], {
+    cwd: PACKAGE_ROOT,
+    env: { ...process.env, HOME: home },
+    encoding: "utf8",
+  });
+  if (result.error) throw result.error;
+  return result;
 }
-
-function spawnSyncRaw(
-  command: string,
-  args: string[],
-  env: NodeJS.ProcessEnv,
-): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync(command, args, { cwd: PACKAGE_ROOT, env, encoding: "utf8" });
-  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-}
-

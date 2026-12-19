@@ -42,17 +42,17 @@ async function handle(
     return;
   }
 
-  const { warnings: reportWarnings, unavailable } = queryDiagnostics(result);
+  const { warnings: reportWarnings, status } = queryDiagnostics(result);
   const warnings = [...result.notices, ...reportWarnings, ...result.ambiguities];
-  if (warnings.length > 0) notify(ctx, warnings.join("\n"), unavailable ? "error" : "warning");
+  if (warnings.length > 0) notify(ctx, warnings.join("\n"), status === "failed" ? "error" : "warning");
 
   if (result.hits.length === 0) {
-    if (warnings.length === 0) notify(ctx, "No retrieval hits. Nothing to answer from.", "warning");
+    if (status === "ok") notify(ctx, "No retrieval hits. Nothing to answer from.", "warning");
     await pi.sendUserMessage(
       [
         `Question: ${parsed.question}`,
         ...warnings,
-        ...(warnings.length > 0
+        ...(status !== "ok"
           ? [
               "Initial retrieval was incomplete.",
               "Use wiki_search (passing vault_label from .pi/pi-wiki.json) to look for relevant material, and wiki_read to inspect relevant results.",
@@ -104,15 +104,8 @@ export function parseArgs(args: string): { question: string; topK?: number } {
   let topK: number | undefined;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index] ?? "";
-    if (token === "--top-k" || token === "-k") {
-      const value = Number(tokens[index + 1]);
-      if (Number.isFinite(value) && value > 0) topK = Math.floor(value);
-      index += 1;
-      continue;
-    }
-    const inline = /^--top-k=(\d+)$/.exec(token);
-    if (inline) {
-      topK = Number(inline[1]);
+    if (token === "--top-k" || token === "-k" || token.startsWith("--top-k=")) {
+      topK = Number(token.startsWith("--top-k=") ? token.slice("--top-k=".length) : tokens[++index]);
       continue;
     }
     words.push(token);

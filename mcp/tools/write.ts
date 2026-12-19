@@ -8,7 +8,6 @@
 import { Type } from "typebox";
 import type { WikiCore } from "../../core/application/core.ts";
 import type { PreparedRun } from "../../core/application/ingest-service.ts";
-import { describeWikiError } from "../../core/domain/errors.ts";
 import { renderInitResult } from "../../core/application/vault-init.ts";
 import { formatLintReport } from "../../tools/wiki-lint.ts";
 import { defineTool, type ToolSpec } from "../contract.ts";
@@ -30,17 +29,13 @@ export function writeTools(core: WikiCore): ToolSpec[] {
         }),
       }),
       async run(args) {
-        try {
-          const result = await core.init({
-            vault_label: args.vault_label,
-            vault_path: args.vault_path,
-            source: "mcp",
-          });
-          const report = renderInitResult(result);
-          return { text: report.lines.join("\n") };
-        } catch (error) {
-          throw new Error(describeWikiError(error));
-        }
+        const result = await core.init({
+          vault_label: args.vault_label,
+          vault_path: args.vault_path,
+          source: "mcp",
+        });
+        const report = renderInitResult(result);
+        return { text: report.lines.join("\n") };
       },
     }),
 
@@ -51,7 +46,7 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       mutates: false,
       input: Type.Object({
         vault_label: VAULT_LABEL,
-        scope: Type.Optional(Type.String({ description: "staged or vault", default: "staged" })),
+        scope: Type.Optional(Type.Union([Type.Literal("staged"), Type.Literal("vault")], { default: "staged" })),
         run_id: Type.Optional(Type.String({ description: "Required when scope is staged" })),
         target: Type.Optional(
           Type.Array(Type.String(), { description: "Limit checks to these target paths" }),
@@ -60,7 +55,7 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       async run(args) {
         const report = await core.lint({
           vault_label: args.vault_label,
-          scope: args.scope === "vault" ? "vault" : "staged",
+          scope: args.scope ?? "staged",
           ...(args.run_id !== undefined ? { run_id: args.run_id } : {}),
           ...(args.target !== undefined ? { target: args.target } : {}),
         });
@@ -110,27 +105,23 @@ export function writeTools(core: WikiCore): ToolSpec[] {
         content: Type.String({ description: "Complete Markdown file, including YAML frontmatter" }),
       }),
       async run(args) {
-        try {
-          const change = await core.stageWrite({
-            vault_label: args.vault_label,
-            run_id: args.run_id,
-            kind: args.kind,
-            ...(args.action !== undefined ? { action: args.action } : {}),
-            content: args.content,
-            ...(args.id ? { id: args.id } : {}),
-            ...(args.type !== undefined ? { type: args.type } : {}),
-            ...(args.target ? { target: args.target } : {}),
-            ...(args.slug ? { slug: args.slug } : {}),
-          });
-          const lines = [
-            `staged ${change.action} ${change.target}`,
-            change.id ? `id: ${change.id}` : undefined,
-            `staged_path: ${change.staged_path}`,
-          ].filter((line): line is string => line !== undefined);
-          return { text: lines.join("\n") };
-        } catch (error) {
-          throw new Error(describeWikiError(error));
-        }
+        const change = await core.stageWrite({
+          vault_label: args.vault_label,
+          run_id: args.run_id,
+          kind: args.kind,
+          ...(args.action !== undefined ? { action: args.action } : {}),
+          content: args.content,
+          ...(args.id ? { id: args.id } : {}),
+          ...(args.type !== undefined ? { type: args.type } : {}),
+          ...(args.target ? { target: args.target } : {}),
+          ...(args.slug ? { slug: args.slug } : {}),
+        });
+        const lines = [
+          `staged ${change.action} ${change.target}`,
+          change.id ? `id: ${change.id}` : undefined,
+          `staged_path: ${change.staged_path}`,
+        ].filter((line): line is string => line !== undefined);
+        return { text: lines.join("\n") };
       },
     }),
 

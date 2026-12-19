@@ -22,9 +22,9 @@ server:
   port: 43127
 vaults:
   review-notes:
-    path: /home/flier/work/review/knowledge
+    path: ~/work/review/knowledge
   shared:
-    path: /home/flier/knowledge/shared
+    path: ~/knowledge/shared
 ```
 
 In a project, initialise and use a vault by its global label:
@@ -53,7 +53,6 @@ npm run typecheck
 npm run lint:vault -- review-notes    # vault-wide deterministic check, exit 1 on errors
 npm run rebuild:index -- review-notes # rebuild the SQLite index from Markdown
 node scripts/init-vault.ts <label> <path> [--project <dir>]
-node scripts/migrate-config.ts <project-dir> [--draft <dir>]
 ```
 
 Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
@@ -94,8 +93,7 @@ before writing.
   in both groups, invalid labels, unknown references, unknown fields and
   duplicate JSON keys are rejected.
 - A project file never stores paths, so a vault living under the project
-  directory does not become managed by location. A legacy `libraries` file is
-  refused at runtime with a migration hint.
+  directory does not become managed by location.
 
 ### Vault-level (`.wiki/config.yaml`)
 
@@ -167,22 +165,6 @@ target project file:
 Template copy excludes derived runtime state: index, manifest, ledger, staging,
 transactions. Allowed pre-existing tooling entries `.git`, `.pi` and `.agent`
 do not block init and are not touched.
-
-## Migration from the old project file and servers
-
-- Old `.pi/pi-wiki.json` `{ "libraries": [{ "path", "label" }] }` is no longer
-  read. Run `node scripts/migrate-config.ts <project-dir>` for a report that
-  resolves old relative paths against the old JSON directory, lists labels,
-  incompatible labels and conflicts with the registry, and never modifies the
-  project file or infers `managed-vaults`. `--draft <dir>` writes draft files
-  into a separate directory.
-- The old STDIO servers `mcp/serve-read.ts` / `mcp/serve-write.ts`, the
-  `--project` / `--allow-linked` flags and the `PI_WIKI_ROOT` environment
-  fallback are gone. Passing those flags or the environment variable now gives
-  a migration hint.
-- The old single-path form of `scripts/init-vault.ts`, `lint-vault.ts` and
-  `rebuild-index.ts` is replaced by an explicit label (init also takes a path
-  and optional `--project`).
 
 ## Guarantees and how they are enforced
 

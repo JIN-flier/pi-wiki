@@ -42,18 +42,8 @@ export async function canonicalizePath(input: string): Promise<string> {
       const real = await realpath(current);
       return tail.length === 0 ? real : join(real, ...tail.reverse());
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        // ENOTDIR or EACCES: fall back to the lexical parent, but keep the error
-        // for callers that only need a comparison key.
-        if ((error as NodeJS.ErrnoException).code === "ENOTDIR") {
-          const parent = dirname(current);
-          if (parent === current) return resolve(input);
-          tail.push(current.slice(parent.length).replace(/^[/\\]+/, ""));
-          current = parent;
-          continue;
-        }
-        return resolve(input);
-      }
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
       const parent = dirname(current);
       if (parent === current) return resolve(input);
       tail.push(current.slice(parent.length).replace(/^[/\\]+/, ""));

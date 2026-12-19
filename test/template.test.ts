@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createServices } from "../core/bootstrap/create-services.ts";
 import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
-import { initialiseVault } from "../core/application/init-service.ts";
+import { runInit } from "../core/application/vault-init.ts";
 import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
 
 test("template holds the whole vault and nothing else", async () => {
@@ -19,9 +19,9 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
   const scratch = await mkdtemp(join(tmpdir(), "pi-wiki-init-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const target = join(scratch, "my-knowledge-base");
-  const created = await initialiseVault(target, { templateRoot: TEMPLATE_ROOT });
-  assert.equal(created.kind, "initialised");
-  assert.deepEqual(created.entries, [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
+  const created = await runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home: scratch });
+  assert.equal(created.vault_status, "created");
+  assert.deepEqual((await readdir(target)).sort(), [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
 
   const services = await createServices({ root: target });
   t.after(() => services.close());
@@ -69,10 +69,10 @@ test("init refuses a non-empty directory and the template itself", async (t) => 
   t.after(() => rm(scratch, { recursive: true, force: true }));
   await writeFile(join(scratch, "keep.txt"), "x", "utf8");
 
-  const refused = await initialiseVault(scratch, { templateRoot: TEMPLATE_ROOT });
-  assert.equal(refused.kind, "refused");
-  assert.deepEqual(refused.kind === "refused" ? refused.blocking : [], ["keep.txt"]);
+  const home = await mkdtemp(join(tmpdir(), "pi-wiki-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const init = (vault_path: string) => runInit({ vault_label: "fresh", vault_path, source: "cli" }, { home });
+  await assert.rejects(init(scratch), /not empty.*keep\.txt/);
   assert.deepEqual(await readdir(scratch), ["keep.txt"]);
-
-  await assert.rejects(() => initialiseVault(TEMPLATE_ROOT, { templateRoot: TEMPLATE_ROOT }), /shipped template/);
+  await assert.rejects(init(TEMPLATE_ROOT), /shipped template/);
 });

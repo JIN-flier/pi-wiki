@@ -5,23 +5,10 @@ Use Node 24 and `npm ci`. The locked `@tobilu/qmd` 2.9.0 SDK uses native
 dependencies installed even if embeddings are disabled. No QMD server is
 required.
 
-## Upgrade an existing vault
+## Build the index
 
-1. Stop other writers and back up the vault. Ignore `.wiki/previous-index-*/`
-   in existing vaults. If you moved `index.database`, ignore the equivalent
-   paths and SQLite sidecars there.
-2. Register the vault by a globally unique label in `~/.pi/pi-wiki.yaml` and
-   declare it in the project's `.pi/pi-wiki.json` (`managed-vaults` for the
-   owner, `linked-vaults` for other projects). The runtime no longer accepts a
-   raw vault root path.
-3. From the package checkout run `npm run rebuild:index -- <vault_label>` as
-   the owner. The first rebuild or sync saves a recognized legacy index under
-   `previous-index-*/` next to the database. The backup can contain old note
-   text. Protect it like the vault.
-4. Restart Pi or the HTTP MCP server after changing host-level configuration.
-   Repeat rebuild for each vault from its owning project. Search never creates
-   a missing index or upgrades an old one. Wiki can still answer if the database
-   is unavailable.
+Run `npm run rebuild:index -- <vault_label>` from the owning project. Search
+does not create an index. Wiki can still answer when the database is unavailable.
 
 A vault's config change invalidates its cached container; a registry label
 remap invalidates the old mapping and a waiting operation re-reads config
@@ -90,7 +77,7 @@ linked project. Never grant it to a vault whose content or questions must stay
 local. A vault cannot set the endpoint or key. Bump `revision` when the
 deployment changes and rebuild. Restart the host to revoke access.
 
-## Diagnose and roll back
+## Diagnostics
 
 - The SDK stores FTS5 and vectors in one SQLite file. Indexing uses up to
   8,000 body characters per document. Chunks span 352 code points with 32
@@ -107,8 +94,4 @@ deployment changes and rebuild. Restart the host to revoke access.
   occurs. Top-k and RRF defaults are starting values. Nearest neighbours
   can be unrelated even when no answer exists.
 - To disable embeddings, set `mode: off` and restart. Rebuild in off mode to
-  discard stored vectors. For a full rollback, stop readers and writers,
-  move the database and its journals aside together, restore the old package
-  and configuration without `vector`, then rebuild from current Markdown
-  using that version. Only restore a previous database if the notes still
-  match that snapshot.
+  discard stored vectors.

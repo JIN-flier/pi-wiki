@@ -10,7 +10,6 @@ import { Type } from "typebox";
 import { renderReadEntity } from "../../core/application/read-published.ts";
 import type { WikiCore } from "../../core/application/core.ts";
 import { queryDiagnostics } from "../../core/application/federated-query-service.ts";
-import { describeWikiError } from "../../core/domain/errors.ts";
 import { defineTool, type ToolSpec } from "../contract.ts";
 
 const VAULT_LABEL = Type.String({ description: "Registered vault label, e.g. review-notes or shared" });
@@ -25,7 +24,7 @@ export function readTools(core: WikiCore): ToolSpec[] {
       input: Type.Object({
         vault_label: VAULT_LABEL,
         query: Type.String({ description: "Topic or keywords" }),
-        top_k: Type.Optional(Type.Number({ description: "How many fused hits to return" })),
+        top_k: Type.Optional(Type.Integer({ minimum: 1, description: "How many fused hits to return" })),
       }),
       async run(args) {
         const result = await core.search({
@@ -33,14 +32,14 @@ export function readTools(core: WikiCore): ToolSpec[] {
           query: args.query,
           ...(args.top_k !== undefined ? { top_k: args.top_k } : {}),
         });
-        const { warnings, unavailable } = queryDiagnostics(result);
+        const { warnings, status } = queryDiagnostics(result);
         const lines = [...result.notices, ...warnings, ...result.ambiguities];
-        if (unavailable) return { text: lines.join("\n"), isError: true };
+        if (status === "failed") return { text: lines.join("\n"), isError: true };
         if (result.hits.length > 0) {
           return { text: [...lines, result.context.text].join("\n\n") };
         }
-        if (lines.length > 0) return { text: [...lines, "Search incomplete."].join("\n") };
-        return { text: "No retrieval hits. Nothing to answer from." };
+        const summary = status === "degraded" ? "Search incomplete." : "No retrieval hits. Nothing to answer from.";
+        return { text: [...lines, summary].join("\n") };
       },
     }),
 
@@ -57,16 +56,12 @@ export function readTools(core: WikiCore): ToolSpec[] {
         ),
       }),
       async run(args) {
-        try {
-          const result = await core.read({
-            vault_label: args.vault_label,
-            ...(args.id !== undefined ? { id: args.id } : {}),
-            ...(args.path !== undefined ? { path: args.path } : {}),
-          });
-          return { text: renderReadEntity(result.entity) };
-        } catch (error) {
-          throw new Error(describeWikiError(error));
-        }
+        const result = await core.read({
+          vault_label: args.vault_label,
+          ...(args.id !== undefined ? { id: args.id } : {}),
+          ...(args.path !== undefined ? { path: args.path } : {}),
+        });
+        return { text: renderReadEntity(result.entity) };
       },
     }),
   ];

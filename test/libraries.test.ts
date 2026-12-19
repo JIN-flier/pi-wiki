@@ -65,17 +65,6 @@ test("project arrays reject duplicates, cross-group conflicts, invalid labels an
   }
 });
 
-test("a legacy libraries file is refused with a migration hint instead of being read", async (t) => {
-  const w = await world(t);
-  await mkdir(join(w.project, ".pi"), { recursive: true });
-  await writeFile(
-    join(w.project, ".pi", "pi-wiki.json"),
-    JSON.stringify({ libraries: [{ path: w.linked, label: "linked" }] }),
-    "utf8",
-  );
-  await assert.rejects(w.core.listLibraries({ project: { root: w.project } }), /scripts\/migrate-config\.ts/);
-});
-
 test("linked access allows read and published lint but refuses maintenance", async (t) => {
   const w = await world(t);
   const noteId = newKnowledgeId();

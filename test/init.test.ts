@@ -1,18 +1,19 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createWikiCore } from "../core/application/core.ts";
 import { createServices } from "../core/bootstrap/create-services.ts";
+import { readRegistryDisk } from "../core/bootstrap/registry.ts";
 import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
 import { isInitialisedVault } from "../core/domain/vault-layout.ts";
-import { DERIVED_VAULT_PATHS, describeInit, initialiseVault } from "../core/application/init-service.ts";
+import { runInit } from "../core/application/vault-init.ts";
 import { registerInitCommand } from "../commands/wiki-init.ts";
 import { commandContext, fakePi } from "./helpers/pi.ts";
-import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
+import { hashTree, knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
 import { makeHome, readProject, writeRegistry } from "./helpers/core.ts";
 
 const PACKAGE_ROOT = resolve(import.meta.dirname, "..");
@@ -21,6 +22,10 @@ async function scratch(t: TestContext, prefix = "pi-wiki-init-"): Promise<string
   const dir = await mkdtemp(join(tmpdir(), prefix));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
+}
+
+async function shippedFiles() {
+  return (await hashTree(TEMPLATE_ROOT)).filter(({ path }) => !path.startsWith(".wiki/") || path === ".wiki/config.yaml");
 }
 
 async function files(dir: string, out: string[] = [], root = dir): Promise<string[]> {
@@ -80,28 +85,22 @@ test("the initialised directory equals the shipped template and holds no runtime
   t.after(() => core.close());
   await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" });
   const root = join(project, "knowledge");
-  const shipped = await files(TEMPLATE_ROOT);
-  const landed = await files(root);
-  const expected = shipped.filter((path) => !DERIVED_VAULT_PATHS.some((derived) => path === derived || path.startsWith(`${derived}/`)));
-  assert.deepEqual(landed, expected);
-  for (const derived of DERIVED_VAULT_PATHS) assert.equal(existsSync(join(root, derived)), false, `${derived} must not be copied`);
+  assert.deepEqual(await hashTree(root), await shippedFiles());
 });
 
 test("derived files in the template working tree are never copied", async (t) => {
   const template = await scratch(t, "pi-wiki-template-");
+  await cp(TEMPLATE_ROOT, template, { recursive: true });
   await mkdir(join(template, ".wiki", "staging"), { recursive: true });
-  await mkdir(join(template, "inbox"), { recursive: true });
-  await writeFile(join(template, "index.md"), "# Vault\n", "utf8");
-  await writeFile(join(template, ".wiki", "config.yaml"), "schema:\n  version: 1\n", "utf8");
   await writeFile(join(template, ".wiki", "index.db"), "stale index", "utf8");
   await writeFile(join(template, ".wiki", "manifest.json"), "{}", "utf8");
   await writeFile(join(template, ".wiki", "ingest-ledger.json"), "{}", "utf8");
   await writeFile(join(template, ".wiki", "staging", "leftover.json"), "{}", "utf8");
-  const target = join(template, "..", `${(await readdir(template)).length}-target-${process.pid}`);
-  const outcome = await initialiseVault(target, { templateRoot: template });
-  t.after(() => rm(target, { recursive: true, force: true }));
-  assert.equal(outcome.kind, "initialised");
-  assert.deepEqual(await files(target), [".wiki/config.yaml", "index.md"]);
+  const home = await makeHome(t);
+  const target = join(home, "vault");
+  const result = await runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home, templateRoot: template });
+  assert.equal(result.vault_status, "created");
+  assert.deepEqual(await hashTree(target), await shippedFiles());
 });
 
 test("a non-empty directory is refused with diagnostics and left untouched", async (t) => {
@@ -116,7 +115,7 @@ test("a non-empty directory is refused with diagnostics and left untouched", asy
     const target = join(project, "knowledge");
     await mkdir(target, { recursive: true });
     await setup(target);
-    const before = await files(target);
+    const before = await hashTree(target);
     const core = createWikiCore({ home });
     t.after(() => core.close());
     await assert.rejects(
@@ -124,7 +123,7 @@ test("a non-empty directory is refused with diagnostics and left untouched", asy
       new RegExp(expected.replace(".", "\\.")),
       label,
     );
-    assert.deepEqual(await files(target), before, `${label}: nothing written`);
+    assert.deepEqual(await hashTree(target), before, `${label}: nothing written`);
     assert.equal(existsSync(join(target, ".wiki")), false);
     assert.equal(existsSync(join(project, ".pi", "pi-wiki.json")), false);
   }
@@ -195,24 +194,22 @@ test("an initialised vault is reported as such and not rewritten", async (t) => 
 });
 
 test("a failed copy leaves nothing behind and can be retried", async (t) => {
-  if (process.getuid?.() === 0) {
-    t.skip("permission injection does not work as root");
-    return;
-  }
+  const home = await makeHome(t);
   const template = await scratch(t, "pi-wiki-broken-template-");
-  await mkdir(join(template, "wiki", "concepts"), { recursive: true });
-  await writeFile(join(template, "index.md"), "# Vault\n", "utf8");
-  await writeFile(join(template, "wiki", "concepts", "unreadable.md"), "secret\n", "utf8");
-  await chmod(join(template, "wiki", "concepts", "unreadable.md"), 0o000);
+  await cp(TEMPLATE_ROOT, template, { recursive: true });
+  const link = join(template, "wiki", "concepts", "linked.md");
+  await symlink(join(template, "index.md"), link);
   const target = await scratch(t);
-  await assert.rejects(() => initialiseVault(target, { templateRoot: template }));
+  const init = () => runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home, templateRoot: template });
+  await assert.rejects(init(), { code: "CONFLICT", message: /copying the template/ });
   assert.deepEqual(await readdir(target), []);
-  await chmod(join(template, "wiki", "concepts", "unreadable.md"), 0o644);
-  const retried = await initialiseVault(target, { templateRoot: template });
-  assert.equal(retried.kind, "initialised");
+  await rm(link);
+  const retried = await init();
+  assert.equal(retried.vault_status, "created");
+  assert.deepEqual(await hashTree(target), await shippedFiles());
 });
 
-test("the CLI init takes a label and path and reports the old single-path form", async (t) => {
+test("the CLI init takes a label and path and rejects incomplete input", async (t) => {
   const home = await makeHome(t);
   await writeRegistry(home, {});
   const project = join(home, "project");
@@ -228,21 +225,23 @@ test("the CLI init takes a label and path and reports the old single-path form",
   const projectConfig = await readFile(join(project, ".pi", "pi-wiki.json"), "utf8");
   assert.deepEqual(JSON.parse(projectConfig)["managed-vaults"], ["cli-vault"]);
 
-  let failure: { status: number; stderr: string } | undefined;
-  try {
-    execFileSync(process.execPath, [join(PACKAGE_ROOT, "scripts", "init-vault.ts"), join(project, "knowledge")], {
-      cwd: project,
-      env: { ...process.env, HOME: home },
-      encoding: "utf8",
-      stdio: "pipe",
-    });
-  } catch (error) {
-    const err = error as { status: number; stderr: string };
-    failure = { status: err.status, stderr: String(err.stderr) };
+  const script = join(PACKAGE_ROOT, "scripts", "init-vault.ts");
+  const options = { cwd: project, env: { ...process.env, HOME: home }, encoding: "utf8" as const };
+  const named = spawnSync(process.execPath, [script, "--path", "more notes", "--label", "second"], options);
+  assert.equal(named.status, 0, named.stderr);
+  const disk = await readRegistryDisk(join(home, ".pi", "pi-wiki.yaml"), home);
+  assert.equal(disk.status, "ok");
+  assert.equal(disk.snapshot.canonical.second, join(project, "more notes"));
+  const config = await readProject(project);
+  assert.equal(config.status, "ok");
+  assert.deepEqual(config.config.managed, ["cli-vault", "second"]);
+  const before = await hashTree(project);
+  for (const args of [["incomplete"], ["--label", "a", "--vault-label", "b", "--path", "notes"]]) {
+    const invalid = spawnSync(process.execPath, [script, ...args], options);
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /<vault_label> <vault_path>|duplicate option/);
+    assert.deepEqual(await hashTree(project), before);
   }
-  assert.ok(failure, "old single-path invocation must fail");
-  assert.equal(failure.status, 1);
-  assert.match(failure.stderr, /single-path form is gone/);
 });
 
 test("the copy is ingestible and passes vault lint through Core", async (t) => {
@@ -284,12 +283,4 @@ test("the copy is ingestible and passes vault lint through Core", async (t) => {
   const published = await readFile(join(dir, note.target!), "utf8");
   assert.match(published, /^---\n/);
   assert.match(published, new RegExp(note.id));
-});
-
-test("low-level init keeps the documented refusal rendering", async (t) => {
-  const dir = await scratch(t);
-  await writeFile(join(dir, "notes.md"), "x", "utf8");
-  const outcome = await initialiseVault(dir, { templateRoot: TEMPLATE_ROOT });
-  assert.equal(outcome.kind, "refused");
-  assert.match(describeInit(outcome).lines[0] ?? "", /not empty/);
 });

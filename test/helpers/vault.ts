@@ -3,35 +3,12 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createServices, type WikiServices } from "../../core/bootstrap/create-services.ts";
-import type { IngestService, StageRequest } from "../../core/application/ingest-service.ts";
 import { newKnowledgeId, sourceDocPath, knowledgePath } from "../../core/domain/identity.ts";
 import type { KnowledgeType } from "../../core/domain/knowledge.ts";
 
-/** Test-only ingest facade: run_id defaults to the run this test opened. */
-export interface TestIngestService {
-  prepareNext(): ReturnType<IngestService["prepareNext"]>;
-  stage(request: StageRequest, runId?: string): ReturnType<IngestService["stage"]>;
-  allocateKnowledgeId(
-    type: Parameters<IngestService["allocateKnowledgeId"]>[0],
-    runId?: string,
-    slug?: string,
-  ): ReturnType<IngestService["allocateKnowledgeId"]>;
-  lint(runId?: string, target?: string[]): ReturnType<IngestService["lint"]>;
-  commit(runId?: string): ReturnType<IngestService["commit"]>;
-  abandon(runId?: string): ReturnType<IngestService["abandon"]>;
-  listStage(runId?: string): ReturnType<IngestService["listStage"]>;
-  readStage(stagedPath: string, runId?: string): ReturnType<IngestService["readStage"]>;
-  readCandidateByTarget(target: string, runId?: string): ReturnType<IngestService["readCandidateByTarget"]>;
-  status(runId?: string): ReturnType<IngestService["status"]>;
-  plan(): ReturnType<IngestService["plan"]>;
-  recover(): ReturnType<IngestService["recover"]>;
-}
-
-export type TestServices = Omit<WikiServices, "ingestService"> & { ingestService: TestIngestService };
-
 export interface TestVault {
   root: string;
-  services: TestServices;
+  services: WikiServices;
   writeInbox(name: string, content: string): Promise<string>;
   cleanup(): Promise<void>;
 }
@@ -43,48 +20,9 @@ export async function makeVault(): Promise<TestVault> {
   await mkdir(join(root, ".wiki"), { recursive: true });
   await writeFile(join(root, ".wiki", "config.yaml"), "schema:\n  version: 1\n", "utf8");
   const services = await createServices({ root });
-  // Legacy tests call IngestService directly without naming a run id. Core and
-  // the adapters require run_id explicitly; this test-only wrapper remembers
-  // the run this vault's own test opened so old unit tests keep exercising
-  // staging/recovery behavior. New Core tests call run_id explicitly.
-  let lastRunId: string | undefined;
-  const rawIngest = services.ingestService;
-  const runScoped = new Set([
-    "stage", "lint", "commit", "abandon", "allocateKnowledgeId",
-    "listStage", "readStage", "readCandidateByTarget", "status",
-  ]);
-  const wrappedIngest = new Proxy(rawIngest, {
-    get(target, property) {
-      const value = Reflect.get(target, property);
-      if (typeof value !== "function") return value;
-      if (property === "prepareNext") {
-        return async (...args: unknown[]) => {
-          const outcome = await (value as (...a: unknown[]) => Promise<{ kind: string; run_id?: string }>).apply(target, args);
-          if (outcome.kind === "prepared" && outcome.run_id) lastRunId = outcome.run_id;
-          return outcome;
-        };
-      }
-      if (runScoped.has(String(property))) {
-        return (...args: unknown[]) => {
-          const index =
-            property === "stage" || property === "allocateKnowledgeId" ||
-            property === "readStage" || property === "readCandidateByTarget"
-              ? 1
-              : 0;
-          if (args[index] === undefined) args[index] = lastRunId;
-          return (value as (...a: unknown[]) => unknown).apply(target, args);
-        };
-      }
-      return (value as (...a: unknown[]) => unknown).bind(target);
-    },
-  });
-  const testServices: TestServices = {
-    ...services,
-    ingestService: wrappedIngest as unknown as TestIngestService,
-  };
   return {
     root,
-    services: testServices,
+    services,
     async writeInbox(name, content) {
       await mkdir(join(root, "inbox"), { recursive: true });
       const path = join(root, "inbox", name);

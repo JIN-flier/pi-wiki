@@ -68,7 +68,7 @@ test("vault lint refuses a note whose file name carries no readable slug", async
   );
 });
 
-test("vault lint refuses the legacy full-id file name", async (t) => {
+test("vault lint refuses a full-id file name", async (t) => {
   const vault = await makeVault();
   t.after(() => vault.cleanup());
   const { noteId } = await seedValidVault(vault.root);

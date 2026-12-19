@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
 import { chmod, readdir, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { knowledgeMarkdown, makeVault, sourceMarkdown } from "./helpers/vault.ts";
-
-/** The directory a run's source note lives in, read from its staged target. */
-function sourceDirOf(changes: Array<{ kind: string; target: string }>, fallbackId: string): string {
-  const target = changes.find((change) => change.kind === "source")?.target;
-  return target ? target.split("/").slice(0, 2).join("/") : `sources/${fallbackId}`;
-}
 
 const DOCUMENT = `# Neural Relational Inference
 
@@ -23,7 +17,6 @@ test("rewriting a staged note with a new title keeps one candidate and one name"
   await vault.writeInbox("nri.md", DOCUMENT);
   const run = await ingest.prepareNext();
   assert.equal(run.kind, "prepared");
-  if (run.kind !== "prepared") return;
   await ingest.stage({
     kind: "source",
     action: "create",
@@ -33,9 +26,9 @@ test("rewriting a staged note with a new title keeps one candidate and one name"
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
+  }, run.run_id);
 
-  const note = await ingest.allocateKnowledgeId("concept");
+  const note = await ingest.allocateKnowledgeId("concept", run.run_id);
   const first = await ingest.stage({
     kind: "knowledge",
     action: "create",
@@ -47,7 +40,7 @@ test("rewriting a staged note with a new title keeps one candidate and one name"
       title: "Interaction graph",
       sourceRefs: [run.source_id],
     }),
-  });
+  }, run.run_id);
   // The writer rewrites the same candidate with a better title.
   const second = await ingest.stage({
     kind: "knowledge",
@@ -60,7 +53,7 @@ test("rewriting a staged note with a new title keeps one candidate and one name"
       title: "Latent interaction graph",
       sourceRefs: [run.source_id],
     }),
-  });
+  }, run.run_id);
 
   assert.equal(second.target, first.target, "the file name is fixed by the first write");
   const staged = (await ingest.listStage(run.run_id)).changes.filter((change) => change.id === note.id);
@@ -81,7 +74,6 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
   await vault.writeInbox("nri.md", DOCUMENT);
   const run = await ingest.prepareNext();
   assert.equal(run.kind, "prepared");
-  if (run.kind !== "prepared") return;
 
   await ingest.stage({
     kind: "source",
@@ -92,8 +84,8 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
-  const note = await ingest.allocateKnowledgeId("concept");
+  }, run.run_id);
+  const note = await ingest.allocateKnowledgeId("concept", run.run_id);
   await ingest.stage({
     kind: "knowledge",
     action: "create",
@@ -105,7 +97,7 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
       title: "Neural Relational Inference",
       sourceRefs: [run.source_id],
     }),
-  });
+  }, run.run_id);
 
   // Staged work is invisible: the vault and the index are untouched.
   let snapshot = await vault.services.vault.snapshot();
@@ -152,7 +144,6 @@ test("a second prepare on an already ingested document reports nothing left", as
 
   const first = await ingest.prepareNext();
   assert.equal(first.kind, "prepared");
-  if (first.kind !== "prepared") return;
   await ingest.stage({
     kind: "source",
     action: "create",
@@ -161,7 +152,7 @@ test("a second prepare on an already ingested document reports nothing left", as
       sha256: first.input_sha256,
       originalFile: first.input_original_name,
     }),
-  });
+  }, first.run_id);
   const committed = await ingest.commit(first.run_id);
   assert.equal(committed.ok, true, committed.error);
 
@@ -193,8 +184,8 @@ test("lint blocks commit on a wrong hash and on a dangling link", async (t) => {
       sha256: "0".repeat(64),
       originalFile: run.input_original_name,
     }),
-  });
-  const note = await ingest.allocateKnowledgeId("concept");
+  }, run.run_id);
+  const note = await ingest.allocateKnowledgeId("concept", run.run_id);
   await ingest.stage({
     kind: "knowledge",
     action: "create",
@@ -207,7 +198,7 @@ test("lint blocks commit on a wrong hash and on a dangling link", async (t) => {
       sourceRefs: [run.source_id],
       related: ["kn-00000000-0000-7000-8000-000000000000"],
     }),
-  });
+  }, run.run_id);
 
   const report = await ingest.lint(run.run_id);
   const codes = report.errors.map((error) => error.code);
@@ -242,8 +233,8 @@ test("a knowledge note filed under the wrong type directory fails lint", async (
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
-  const note = await ingest.allocateKnowledgeId("concept");
+  }, run.run_id);
+  const note = await ingest.allocateKnowledgeId("concept", run.run_id);
   await ingest.stage({
     kind: "knowledge",
     action: "create",
@@ -255,22 +246,21 @@ test("a knowledge note filed under the wrong type directory fails lint", async (
       title: "Misfiled",
       sourceRefs: [run.source_id],
     }),
-  });
+  }, run.run_id);
 
   const report = await ingest.lint(run.run_id);
   const codes = report.errors.map((error) => error.code);
   assert.ok(codes.includes("PATH_CONVENTION") || codes.includes("FILENAME_MISMATCH"), codes.join(","));
 });
 
-test("recovery rolls a crashed commit forward from the journal", async (t) => {
+async function interruptedCommit(t: TestContext, name: string) {
   const vault = await makeVault();
   t.after(() => vault.cleanup());
   const ingest = vault.services.ingestService;
-
-  await vault.writeInbox("crash.md", DOCUMENT);
+  await vault.writeInbox(name, DOCUMENT);
   const run = await ingest.prepareNext();
-  if (run.kind !== "prepared") throw new Error("prepare failed");
-  await ingest.stage({
+  assert.equal(run.kind, "prepared");
+  const note = await ingest.stage({
     kind: "source",
     action: "create",
     content: sourceMarkdown({
@@ -278,39 +268,20 @@ test("recovery rolls a crashed commit forward from the journal", async (t) => {
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
+  }, run.run_id);
+
+  const copy = t.mock.method(vault.services.vault, "copyIntoVault", async () => {
+    throw new Error("publication interrupted");
   });
+  const result = await ingest.commit(run.run_id);
+  copy.mock.restore();
+  assert.equal(result.status, "committing");
+  assert.equal(result.error, "publication interrupted");
+  return { vault, ingest, run, note };
+}
 
-  const workspace = await vault.services.openWorkspace(run.run_id);
-  if (!workspace) throw new Error("workspace missing");
-  const changes = await workspace.listChanges();
-  const { writeFile, mkdir } = await import("node:fs/promises");
-  const runDir = join(vault.root, ".wiki", "transactions", run.run_id);
-  await mkdir(join(runDir, "backups"), { recursive: true });
-  await writeFile(
-    join(runDir, "journal.json"),
-    JSON.stringify({
-      run_id: run.run_id,
-      status: "committing",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      steps: changes.map((change) => ({
-        target: change.target,
-        staged_path: join(workspace.runDir, change.staged_path),
-        action: change.action,
-      })),
-      originals: [
-        {
-          from: run.input_path,
-          to: `${sourceDirOf(changes, run.source_id)}/${run.input_original_name}`,
-        },
-      ],
-      input_path: run.input_path,
-      input_sha256: run.input_sha256,
-      source_id: run.source_id,
-    }),
-    "utf8",
-  );
-
+test("recovery rolls a crashed commit forward from the journal", async (t) => {
+  const { vault, ingest, run, note } = await interruptedCommit(t, "crash.md");
   const recovery = await ingest.recover();
   assert.deepEqual(recovery.completed, [run.run_id]);
 
@@ -318,7 +289,7 @@ test("recovery rolls a crashed commit forward from the journal", async (t) => {
   assert.equal(snapshot.sources.length, 1);
   const manifest = await vault.services.manifest.load();
   assert.equal(manifest.sources[0]?.id, run.source_id);
-  // Recovery copies the original and leaves it in the inbox.
+  assert.equal(await readFile(join(vault.root, dirname(note.target), run.input_original_name), "utf8"), DOCUMENT);
   assert.deepEqual(await readdir(join(vault.root, "inbox")), ["crash.md"]);
   assert.equal(await readFile(join(vault.root, "inbox", "crash.md"), "utf8"), DOCUMENT);
 });
@@ -339,7 +310,7 @@ test("a document edited after prepare fails the run without leaking staging", as
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
+  }, run.run_id);
 
   const { writeFile } = await import("node:fs/promises");
   await writeFile(path, `${DOCUMENT}\nAn edit that arrived after prepare.\n`, "utf8");
@@ -360,52 +331,10 @@ test("a document edited after prepare fails the run without leaking staging", as
 });
 
 test("recovery rolls back when a staged candidate is gone", async (t) => {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  const ingest = vault.services.ingestService;
-
-  await vault.writeInbox("rollback.md", DOCUMENT);
-  const run = await ingest.prepareNext();
-  if (run.kind !== "prepared") throw new Error("prepare failed");
-  await ingest.stage({
-    kind: "source",
-    action: "create",
-    content: sourceMarkdown({
-      id: run.source_id,
-      sha256: run.input_sha256,
-      originalFile: run.input_original_name,
-    }),
-  });
-
+  const { vault, ingest, run, note } = await interruptedCommit(t, "rollback.md");
   const workspace = await vault.services.openWorkspace(run.run_id);
-  if (!workspace) throw new Error("workspace missing");
-  const changes = await workspace.listChanges();
-  const { writeFile, mkdir, rm } = await import("node:fs/promises");
-  const runDir = join(vault.root, ".wiki", "transactions", run.run_id);
-  await mkdir(join(runDir, "backups"), { recursive: true });
-  const steps = changes.map((change) => ({
-    target: change.target,
-    staged_path: join(workspace.runDir, change.staged_path),
-    action: change.action,
-  }));
-  await writeFile(
-    join(runDir, "journal.json"),
-    JSON.stringify({
-      run_id: run.run_id,
-      status: "committing",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      steps,
-      originals: [
-        { from: run.input_path, to: `${sourceDirOf(changes, run.source_id)}/${run.input_original_name}` },
-      ],
-      input_path: run.input_path,
-      input_sha256: run.input_sha256,
-      source_id: run.source_id,
-    }),
-    "utf8",
-  );
-  for (const step of steps) await rm(step.staged_path, { force: true });
+  assert.ok(workspace);
+  await rm(join(workspace.runDir, note.staged_path));
 
   const recovery = await ingest.recover();
   assert.deepEqual(recovery.rolled_back, [run.run_id]);
@@ -431,7 +360,7 @@ test("manifest can be rebuilt from published markdown", async (t) => {
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
+  }, run.run_id);
   assert.equal((await ingest.commit(run.run_id)).ok, true);
 
   const { rm } = await import("node:fs/promises");
@@ -459,7 +388,6 @@ test("an unreadable inbox file is reported without stopping the batch", async (t
   // The batch works on the readable file; the locked one is a reported verdict.
   const run = await ingest.prepareNext();
   assert.equal(run.kind, "prepared");
-  if (run.kind !== "prepared") return;
   assert.equal(run.input_original_name, "a-readable.md");
 
   const plan = await ingest.plan();
@@ -486,7 +414,7 @@ test("a lost manifest does not make ingested documents new again", async (t) => 
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
+  }, run.run_id);
   assert.equal((await ingest.commit(run.run_id)).ok, true);
 
   // The manifest is rebuildable metadata, so losing it must not re-ingest.
@@ -516,7 +444,7 @@ test("vault lint stays green after ingesting a Markdown document", async (t) => 
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-  });
+  }, run.run_id);
   assert.equal((await ingest.commit(run.run_id)).ok, true);
 
   const report = await vault.services.lintService.lint({ scope: "vault" });

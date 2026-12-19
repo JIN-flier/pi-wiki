@@ -28,11 +28,7 @@ function parseArgs(argv: string[]): { label: string; project: string } | { error
     }
   }
   if (positional.length !== 1) {
-    return {
-      error:
-        "usage: npm run lint:vault -- <vault_label> [--project <dir>]\n" +
-        "Direct vault root paths are no longer accepted; register the vault and pass its vault_label.",
-    };
+    return { error: "usage: npm run lint:vault -- <vault_label> [--project <dir>]" };
   }
   return { label: positional[0]!, project };
 }

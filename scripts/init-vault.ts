@@ -10,54 +10,13 @@
  * gets the label under managed-vaults.
  */
 import { resolve } from "node:path";
+import { parseInitTokens } from "../commands/init-args.ts";
 import { createWikiCore } from "../core/application/core.ts";
 import { describeWikiError } from "../core/domain/errors.ts";
 import { renderInitResult } from "../core/application/vault-init.ts";
 
-function parseArgs(argv: string[]): { label: string; path: string; project: string } | { error: string } {
-  const positional: string[] = [];
-  let project = process.cwd();
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index]!;
-    if (arg === "--project") {
-      const value = argv[index + 1];
-      if (!value) return { error: "--project needs a directory" };
-      project = resolve(value);
-      index += 1;
-    } else if (arg === "--label" || arg === "--vault-label") {
-      const value = argv[index + 1];
-      if (!value) return { error: `${arg} needs a label` };
-      positional.push(value);
-      index += 1;
-    } else if (arg === "--path" || arg === "--vault-path") {
-      const value = argv[index + 1];
-      if (!value) return { error: `${arg} needs a path` };
-      positional.push(value);
-      index += 1;
-    } else if (arg.startsWith("--")) {
-      return { error: `unknown option ${arg}` };
-    } else {
-      positional.push(arg);
-    }
-  }
-  if (positional.length === 1) {
-    return {
-      error:
-        "usage: node scripts/init-vault.ts <vault_label> <vault_path> [--project <dir>]\n" +
-        "The old single-path form is gone: a vault is located by a globally unique vault_label.",
-    };
-  }
-  if (positional.length !== 2) {
-    return { error: "usage: node scripts/init-vault.ts <vault_label> <vault_path> [--project <dir>]" };
-  }
-  return { label: positional[0]!, path: positional[1]!, project };
-}
-
-const invokedDirectly =
-  process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename);
-
-if (invokedDirectly) {
-  const parsed = parseArgs(process.argv.slice(2));
+if (import.meta.main) {
+  const parsed = parseInitTokens(process.argv.slice(2), "cli");
   if ("error" in parsed) {
     console.error(parsed.error);
     process.exitCode = 1;
@@ -65,9 +24,9 @@ if (invokedDirectly) {
     const core = createWikiCore();
     try {
       const result = await core.init({
-        vault_label: parsed.label,
-        vault_path: parsed.path,
-        project: { root: parsed.project },
+        vault_label: parsed.vault_label,
+        vault_path: parsed.vault_path,
+        project: { root: resolve(parsed.project ?? process.cwd()) },
         source: "cli",
       });
       const report = renderInitResult(result);

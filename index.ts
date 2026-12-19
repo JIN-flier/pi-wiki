@@ -5,7 +5,7 @@
  * and tools. Adapters never receive a writable service container, vault,
  * manifest, ledger, journal or indexer.
  */
-import { CONFIG_DIR_NAME, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createWikiCore } from "./core/application/core.ts";
 import { registerIngestCommand } from "./commands/wiki-ingest.ts";
 import { registerInitCommand } from "./commands/wiki-init.ts";
@@ -14,9 +14,6 @@ import { registerLintTool } from "./tools/wiki-lint.ts";
 import { registerStagingTools } from "./tools/wiki-staging.ts";
 
 export default function piWiki(pi: ExtensionAPI): void {
-  // CONFIG_DIR_NAME is the host's project config directory for its own files;
-  // pi-wiki's project file is fixed at .pi/pi-wiki.json.
-  void CONFIG_DIR_NAME;
   const core = createWikiCore();
 
   registerIngestCommand(pi, core);

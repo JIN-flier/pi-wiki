@@ -14,7 +14,7 @@ import { loadSchemas } from "../adapters/validation/schema-validator.ts";
 import { LintService } from "../application/lint-service.ts";
 import { publishedVault } from "../application/read-published.ts";
 import { RetrievalService } from "../application/retrieval-service.ts";
-import type { VaultReader } from "../ports/vault-repository.ts";
+import type { PublishedReader } from "../ports/vault-repository.ts";
 import { loadConfig, type WikiConfig } from "./config.ts";
 import { createRetrieval } from "./create-query-container.ts";
 
@@ -23,8 +23,7 @@ export interface ReadContainer {
   root: string;
   config: WikiConfig;
   /** Published-only reader: drafts never leak through read/search. */
-  vault: VaultReader;
-  readNavigation(path: string): Promise<string | null>;
+  vault: PublishedReader;
   indexStatus: "ready" | "missing" | "unusable";
   indexMessage?: string;
   retrieval: RetrievalService;
@@ -46,7 +45,6 @@ export async function createReadContainer(label: string, root: string): Promise<
     root,
     config,
     vault: published,
-    readNavigation: (path) => rawVault.readNavigation(path),
     indexStatus: opened.status,
     ...(opened.status === "ready" ? {} : { indexMessage: opened.message }),
     retrieval,

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { watch } from "node:fs";
 import { mkdir, readFile, symlink, utimes, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -72,11 +74,11 @@ test("global config validates version, server port, labels, unknown fields, dupl
     ["version: 1\nserver: { port: '43127' }\nvaults: {}\n", /server\.port/],
     ["version: 1\nvaults:\n", /vaults must be a mapping/],
     ["version: 1\nvaults: []\n", /vaults must be a mapping/],
-    ["version: 1\nvaults:\n  Bad_Label:\n    path: /tmp/x\n", /label .* is invalid/],
-    ["version: 1\nvaults:\n  ok:\n    path: /tmp/x\n    extra: 1\n", /unknown field "vaults\.ok\.extra"/],
+    ["version: 1\nvaults:\n  Bad_Label:\n    path: ./x\n", /label .* is invalid/],
+    ["version: 1\nvaults:\n  ok:\n    path: ./x\n    extra: 1\n", /unknown field "vaults\.ok\.extra"/],
     ["version: 1\nvaults:\n  ok:\n    path: 3\n", /path must be a non-empty string/],
     ["version: 1\nversion: 1\nvaults: {}\n", /unique|duplicate|YAML/i],
-    ["version: 1\nvaults:\n  ok:\n    path: /tmp/x\n  ok:\n    path: /tmp/y\n", /unique|duplicate|YAML/i],
+    ["version: 1\nvaults:\n  ok:\n    path: ./x\n  ok:\n    path: ./y\n", /unique|duplicate|YAML/i],
   ];
   for (const [text, pattern] of bad) {
     assert.throws(() => parseGlobalConfig(text, file, home), pattern, text);
@@ -239,12 +241,20 @@ test("a label remapped while waiting for the lock is refused after re-reading co
   const holder = await holdLock(t, stateDir, canonicalA);
   const beforeA = await hashTree(rootA);
 
-  const pending = core.index({ vault_label: "v", action: "sync" });
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  const locks = watch(join(stateDir, "locks"));
+  t.after(() => locks.close());
+  const attempt = once(locks, "change", { signal: AbortSignal.timeout(5000) });
+  const pending = assert.rejects(core.index({ vault_label: "v", action: "sync" }), {
+    code: "CONFLICT",
+    message: /remapped while waiting/,
+  });
+  await attempt;
   await writeRegistry(home, { v: rootB });
   holder.kill("SIGKILL");
   await new Promise<void>((resolveExit) => holder.once("exit", () => resolveExit()));
-  await assert.rejects(pending, /remapped while waiting/);
+  await pending;
   assert.deepEqual(await hashTree(rootA), beforeA);
-  assert.equal(await readFile(join(home, ".pi", "pi-wiki.yaml"), "utf8").then((text) => text.includes("b")), true);
+  const disk = await readRegistryDisk(join(home, ".pi", "pi-wiki.yaml"), home);
+  assert.equal(disk.status, "ok");
+  assert.equal(disk.snapshot.canonical.v, await canonicalizePath(rootB));
 });

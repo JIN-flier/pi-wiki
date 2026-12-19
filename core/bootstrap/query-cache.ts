@@ -22,10 +22,10 @@ export class QueryCache {
       issues: libraries.issues,
       fusion: createLibraryFusion(DEFAULT_LIBRARY_FUSION),
       context: new ContextBuilder(new FederatedEntityResolver(vaults), {
-        totalChars: FEDERATED_TOTAL_CHARS,
+        totalChars: containers.length > 1 ? FEDERATED_TOTAL_CHARS : undefined,
       }),
       duplicatePolicy: DEFAULT_DUPLICATE_POLICY,
-      fusedTopK: containers[0]?.fusedTopK ?? 10,
+      fusedTopK: containers[0]?.fusedTopK,
     });
     return { libraries, containers, query };
   }

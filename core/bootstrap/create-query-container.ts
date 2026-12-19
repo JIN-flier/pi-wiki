@@ -43,18 +43,18 @@ export function createRetrieval(
   const dbPath = join(root, config.index.database);
   const registrations: RetrieverRegistration[] = [];
   const bm25 = config.retrieval.retrievers.bm25;
-  if (bm25?.enabled !== false && indexed) {
+  if (bm25.enabled && indexed) {
     registrations.push({
-      retriever: new QmdRetriever(dbPath, vault, root, bm25?.top_k ?? 20, library),
-      topK: bm25?.top_k ?? 20,
+      retriever: new QmdRetriever(dbPath, vault, root, bm25.top_k, library),
+      topK: bm25.top_k,
       enabled: true,
     });
   }
   const wiki = config.retrieval.retrievers.wiki;
-  if (wiki?.enabled !== false) {
+  if (wiki.enabled) {
     registrations.push({
-      retriever: new WikiRetriever(vault, { defaultTopK: wiki?.top_k ?? 20, library }),
-      topK: wiki?.top_k ?? 20,
+      retriever: new WikiRetriever(vault, { defaultTopK: wiki.top_k, library }),
+      topK: wiki.top_k,
       enabled: true,
     });
   }

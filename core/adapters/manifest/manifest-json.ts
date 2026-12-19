@@ -4,6 +4,8 @@
  * The file is a registry, not a source of truth: `rebuild` reconstructs it from
  * the published Markdown, so a lost or stale manifest is recoverable.
  */
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-json.ts";
@@ -12,6 +14,20 @@ import type { ManifestData, ManifestEntry, ManifestRepository } from "../../port
 import type { VaultSnapshot } from "../../ports/vault-repository.ts";
 
 const SCHEMA_VERSION = 1;
+const entries = <K extends ManifestEntry["kind"]>(kind: K) => Type.Array(Type.Object({
+  id: Type.String(),
+  kind: Type.Literal(kind),
+  path: Type.String(),
+  schema_version: Type.Literal(SCHEMA_VERSION),
+  sha256: Type.Optional(Type.String()),
+  ingested_at: Type.Optional(Type.String()),
+}));
+const manifestSchema = Type.Object({
+  schema_version: Type.Literal(SCHEMA_VERSION),
+  updated_at: Type.String(),
+  sources: entries("source"),
+  knowledge: entries("knowledge"),
+});
 
 export class ManifestJson implements ManifestRepository {
   private readonly file: string;
@@ -23,18 +39,17 @@ export class ManifestJson implements ManifestRepository {
   }
 
   async load(): Promise<ManifestData> {
+    assertConfinedAbsoluteSync(this.root, this.file, "manifest path");
+    let text: string;
     try {
-      assertConfinedAbsoluteSync(this.root, this.file, "manifest path");
-      const parsed = JSON.parse(await readFile(this.file, "utf8")) as ManifestData;
-      return {
-        schema_version: parsed.schema_version ?? SCHEMA_VERSION,
-        updated_at: parsed.updated_at ?? "",
-        sources: Array.isArray(parsed.sources) ? parsed.sources : [],
-        knowledge: Array.isArray(parsed.knowledge) ? parsed.knowledge : [],
-      };
-    } catch {
+      text = await readFile(this.file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return { schema_version: SCHEMA_VERSION, updated_at: "", sources: [], knowledge: [] };
     }
+    const parsed: unknown = JSON.parse(text);
+    if (!Value.Check(manifestSchema, parsed)) throw new Error(`Invalid manifest: ${this.file}`);
+    return parsed;
   }
 
   async save(data: ManifestData): Promise<void> {

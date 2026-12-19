@@ -5,12 +5,16 @@
  * in both directions. Depth and node count are capped so a hub note cannot pull
  * the whole vault into one answer.
  */
-import type { RetrievalHit, RetrievalOptions } from "../../domain/retrieval.ts";
+import { DEFAULT_RETRIEVER_TOP_K, type RetrievalHit, type RetrievalOptions } from "../../domain/retrieval.ts";
 import type { KnowledgeEntity } from "../../domain/knowledge.ts";
 import type { SourceEntity } from "../../domain/source.ts";
 import type { Retriever } from "../../ports/retriever.ts";
 import { queryTerms } from "./text-analyzer.ts";
 import type { VaultReader } from "../../ports/vault-repository.ts";
+
+const DEFAULT_MAX_DEPTH = 2;
+const DEFAULT_MAX_NODES = 60;
+const NODES_PER_HIT = 3;
 
 export interface WikiRetrieverOptions {
   defaultTopK?: number;
@@ -39,9 +43,9 @@ export class WikiRetriever implements Retriever {
     if (tokens.length === 0) return [];
 
     const library = this.options.library ?? "local";
-    const topK = options.topK ?? this.options.defaultTopK ?? 20;
-    const maxDepth = this.options.maxDepth ?? 2;
-    const maxNodes = Math.max(topK, Math.min(this.options.maxNodes ?? 60, topK * 3));
+    const topK = options.topK ?? this.options.defaultTopK ?? DEFAULT_RETRIEVER_TOP_K;
+    const maxDepth = this.options.maxDepth ?? DEFAULT_MAX_DEPTH;
+    const maxNodes = Math.min(this.options.maxNodes ?? DEFAULT_MAX_NODES, topK * NODES_PER_HIT);
 
     const knowledgeById = new Map(snapshot.knowledge.map((note) => [note.id, note]));
     const sourceById = new Map(snapshot.sources.map((source) => [source.id, source]));
@@ -51,7 +55,7 @@ export class WikiRetriever implements Retriever {
       .map((note) => ({ note, score: matchScore(note, tokens) }))
       .filter((candidate) => candidate.score > 0)
       .sort((a, b) => b.score - a.score || a.note.id.localeCompare(b.note.id))
-      .slice(0, topK);
+      .slice(0, Math.min(topK, maxNodes));
 
     const ranked: RetrievalHit[] = [];
     const seen = new Set<string>();
@@ -78,7 +82,7 @@ export class WikiRetriever implements Retriever {
 
     // Breadth-first relation walk, one hop per level.
     let frontier = seeds.map((seed) => seed.note);
-    for (let depth = 1; depth <= maxDepth; depth += 1) {
+    for (let depth = 1; depth <= maxDepth && ranked.length < maxNodes; depth += 1) {
       const next: KnowledgeEntity[] = [];
       for (const note of frontier) {
         for (const relatedId of note.frontmatter.related ?? []) {
@@ -94,7 +98,6 @@ export class WikiRetriever implements Retriever {
           if (referrer && push(hopHit(referrer, depth, "backlink", library))) next.push(referrer);
         }
       }
-      if (ranked.length >= maxNodes) break;
       frontier = dedupe(next);
       if (frontier.length === 0) break;
     }

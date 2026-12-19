@@ -39,17 +39,16 @@ export function registerLintTool(pi: ExtensionAPI, core: WikiCore): void {
     ],
     parameters: Type.Object({
       vault_label: Type.String({ description: "Registered vault label, e.g. review-notes" }),
-      scope: Type.Optional(Type.String({ description: "staged or vault", default: "staged" })),
+      scope: Type.Optional(Type.Union([Type.Literal("staged"), Type.Literal("vault")], { default: "staged" })),
       run_id: Type.Optional(Type.String({ description: "Ingest run id; required when scope is staged" })),
       target: Type.Optional(
         Type.Array(Type.String(), { description: "Limit checks to these target paths" }),
       ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const scope = params.scope === "vault" ? "vault" : "staged";
       const report = await core.lint({
         vault_label: params.vault_label,
-        scope,
+        scope: params.scope ?? "staged",
         ...(params.run_id !== undefined ? { run_id: params.run_id } : {}),
         ...(params.target !== undefined ? { target: params.target } : {}),
         project: projectContextFrom(ctx),

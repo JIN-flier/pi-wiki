@@ -22,9 +22,53 @@ async function prepare(t: TestContext) {
       originalFile: run.input_original_name,
       title,
     }),
-  });
+  }, run.run_id);
   return { vault, input, ingest, run, workspace, source };
 }
+
+test("staged lint requires every requested target or staged path to exist", async (t) => {
+  const { ingest, source, run } = await prepare(t);
+  const change = await source();
+  for (const path of [change.target, change.staged_path]) {
+    const valid = await ingest.lint(run.run_id, [path]);
+    assert.equal(valid.ok, true);
+    assert.equal(valid.checked, 1);
+  }
+  for (const paths of [["typo.md"], [change.target, "typo.md"]]) {
+    const report = await ingest.lint(run.run_id, paths);
+    assert.equal(report.ok, false);
+    assert.equal(report.checked, paths.length - 1);
+    assert.deepEqual(report.errors.map(({ code, file }) => [code, file]), [["TARGET_MISSING", "typo.md"]]);
+  }
+});
+
+test("damaged vault manifests block publication without overwriting the original", async (t) => {
+  const { vault, ingest, source, run } = await prepare(t);
+  await source();
+  const file = join(vault.root, ".wiki", "manifest.json");
+  for (const text of ["{", '{"schema_version":1,"updated_at":"","sources":{},"knowledge":[]}']) {
+    await writeFile(file, text);
+    await assert.rejects(ingest.commit(run.run_id), /JSON|Invalid manifest/);
+    assert.equal(await readFile(file, "utf8"), text);
+    assert.equal((await vault.services.vault.snapshot()).documents.size, 0);
+    assert.equal(await vault.services.journal.read(run.run_id), null);
+  }
+});
+
+test("invalid directories and unreadable candidates are not treated as missing", async (t) => {
+  const { vault, workspace, source } = await prepare(t);
+  const change = await source();
+  const path = join(workspace.runDir, change.staged_path);
+  await rm(path);
+  assert.equal(await workspace.readCandidate(change.staged_path), null);
+  await mkdir(path);
+  await assert.rejects(workspace.readCandidate(change.staged_path), { code: "EISDIR" });
+  await writeFile(join(vault.root, "wiki"), "not a directory");
+  await assert.rejects(vault.services.vault.snapshot(), { code: "ENOTDIR" });
+  await rm(vault.services.stagingRoot, { recursive: true });
+  await writeFile(vault.services.stagingRoot, "not a directory");
+  await assert.rejects(vault.services.listRuns(), { code: "ENOTDIR" });
+});
 
 for (const fault of ["missing", "truncated", "unreadable", "wrong run", "malformed entry"]) {
   test(`change manifest (${fault}) blocks publication and preserves candidates`, async (t) => {
@@ -37,15 +81,59 @@ for (const fault of ["missing", "truncated", "unreadable", "wrong run", "malform
     if (fault === "unreadable") await mkdir(file);
     if (fault === "wrong run") await writeFile(file, saved.replace(run.run_id, "other"));
     if (fault === "malformed entry") await writeFile(file, saved.replace('"source"', '"bogus"'));
-    await assert.rejects(ingest.commit(), /change-manifest\.json/);
+    await assert.rejects(ingest.commit(run.run_id), /change-manifest\.json/);
     await assert.rejects(ingest.prepareNext(), /change-manifest\.json/);
     assert.equal((await vault.services.vault.snapshot()).documents.size, 0);
     assert.match(await readFile(join(workspace.runDir, change.staged_path), "utf8"), /First/);
     await rm(file, { force: true, recursive: true });
     await writeFile(file, saved);
-    assert.equal((await ingest.commit()).ok, true);
+    assert.equal((await ingest.commit(run.run_id)).ok, true);
   });
 }
+
+test("staged lint requires every requested target or staged path to exist", async (t) => {
+  const { ingest, source, run } = await prepare(t);
+  const change = await source();
+  for (const path of [change.target, change.staged_path]) {
+    const valid = await ingest.lint(run.run_id, [path]);
+    assert.equal(valid.ok, true);
+    assert.equal(valid.checked, 1);
+  }
+  for (const paths of [["typo.md"], [change.target, "typo.md"]]) {
+    const report = await ingest.lint(run.run_id, paths);
+    assert.equal(report.ok, false);
+    assert.equal(report.checked, paths.length - 1);
+    assert.deepEqual(report.errors.map(({ code, file }) => [code, file]), [["TARGET_MISSING", "typo.md"]]);
+  }
+});
+
+test("damaged vault manifests block publication without overwriting the original", async (t) => {
+  const { vault, ingest, source, run } = await prepare(t);
+  await source();
+  const file = join(vault.root, ".wiki", "manifest.json");
+  for (const text of ["{", '{"schema_version":1,"updated_at":"","sources":{},"knowledge":[]}']) {
+    await writeFile(file, text);
+    await assert.rejects(ingest.commit(run.run_id), /JSON|Invalid manifest/);
+    assert.equal(await readFile(file, "utf8"), text);
+    assert.equal((await vault.services.vault.snapshot()).documents.size, 0);
+    assert.equal(await vault.services.journal.read(run.run_id), null);
+  }
+});
+
+test("invalid directories and unreadable candidates are not treated as missing", async (t) => {
+  const { vault, workspace, source } = await prepare(t);
+  const change = await source();
+  const path = join(workspace.runDir, change.staged_path);
+  await rm(path);
+  assert.equal(await workspace.readCandidate(change.staged_path), null);
+  await mkdir(path);
+  await assert.rejects(workspace.readCandidate(change.staged_path), { code: "EISDIR" });
+  await writeFile(join(vault.root, "wiki"), "not a directory");
+  await assert.rejects(vault.services.vault.snapshot(), { code: "ENOTDIR" });
+  await rm(vault.services.stagingRoot, { recursive: true });
+  await writeFile(vault.services.stagingRoot, "not a directory");
+  await assert.rejects(vault.services.listRuns(), { code: "ENOTDIR" });
+});
 
 for (const fault of ["missing", "unreadable"]) {
   test(`a temporarily ${fault} input can be retried without a failure penalty`, async (t) => {
@@ -53,14 +141,14 @@ for (const fault of ["missing", "unreadable"]) {
     await source();
     await rename(input, input + ".saved");
     if (fault === "unreadable") await mkdir(input);
-    const result = await ingest.commit();
+    const result = await ingest.commit(run.run_id);
     assert.equal(result.ok, false);
     assert.match(result.error ?? "", /ENOENT|EISDIR/);
-    assert.equal((await ingest.status()).lint_rounds, 0);
+    assert.equal((await ingest.status(run.run_id)).lint_rounds, 0);
     assert.equal((await vault.services.ledger.load()).entries[run.input_sha256], undefined);
     if (fault === "unreadable") await rm(input, { recursive: true });
     await rename(input + ".saved", input);
-    assert.equal((await ingest.commit()).ok, true);
+    assert.equal((await ingest.commit(run.run_id)).ok, true);
   });
 }
 
@@ -85,17 +173,17 @@ for (const kind of ["empty", "map", "knowledge"]) {
   test(`staging (${kind}) needs its own source before publication`, async (t) => {
     const { vault, ingest, run } = await prepare(t);
     if (kind === "map") {
-      const map = await ingest.stage({ kind: "map", target: "Atlas", action: "create", content: "# Atlas" });
+      const map = await ingest.stage({ kind: "map", target: "Atlas", action: "create", content: "# Atlas" }, run.run_id);
       assert.equal((await ingest.lint(run.run_id, [map.target])).ok, true);
     }
     if (kind === "knowledge") {
-      const { id } = await ingest.allocateKnowledgeId("concept");
+      const { id } = await ingest.allocateKnowledgeId("concept", run.run_id);
       await ingest.stage({
         kind: "knowledge", action: "create", id, type: "concept",
         content: knowledgeMarkdown({ id, type: "concept", title: "Note", sourceRefs: [run.source_id] }),
-      });
+      }, run.run_id);
     }
-    const result = await ingest.commit();
+    const result = await ingest.commit(run.run_id);
     assert.equal(result.ok, false);
     assert.ok(result.report?.errors.some((error) => error.code === "SOURCE_MISMATCH"));
     assert.equal((await vault.services.vault.snapshot()).documents.size, 0);
@@ -108,7 +196,7 @@ test("a rewritten source stays at its first path and publishes the latest conten
   const last = await source("Revised");
   assert.equal(last.id, run.source_id);
   assert.equal(last.target, first.target);
-  assert.equal((await ingest.commit()).ok, true);
+  assert.equal((await ingest.commit(run.run_id)).ok, true);
   const published = await vault.services.vault.snapshot();
   assert.deepEqual(published.sources.map((doc) => doc.frontmatter.title), ["Revised"]);
   assert.equal((await ingest.prepareNext()).kind, "empty");
@@ -119,52 +207,52 @@ test("a source must match its run, even if a second source has a valid path", as
   const first = await source();
   const content = await workspace.readCandidate(first.staged_path);
   assert.ok(content);
-  await assert.rejects(ingest.stage({ kind: "source", action: "create", id: "another-id", content }), /source id/);
+  await assert.rejects(ingest.stage({ kind: "source", action: "create", id: "another-id", content }, run.run_id), /source id/);
   await workspace.writeCandidate({
     kind: "source", action: "create", target: sourceDocPath(run.source_id, "second"), content,
   });
-  const result = await ingest.commit();
+  const result = await ingest.commit(run.run_id);
   assert.equal(result.ok, false);
   assert.ok(result.report?.errors.some((error) => error.code === "SOURCE_MISMATCH"));
   assert.ok(result.report?.errors.some((error) => error.code === "ID_DUPLICATE"));
 });
 
 test("a new knowledge note needs an allocated id before it can be linked", async (t) => {
-  const { ingest } = await prepare(t);
+  const { ingest, run } = await prepare(t);
   await assert.rejects(
-    ingest.stage({ kind: "knowledge", type: "concept", action: "create", slug: "new", content: "# Note" }),
+    ingest.stage({ kind: "knowledge", type: "concept", action: "create", slug: "new", content: "# Note" }, run.run_id),
     /wiki_allocate_id/,
   );
-  assert.deepEqual((await ingest.listStage()).changes, []);
+  assert.deepEqual((await ingest.listStage(run.run_id)).changes, []);
 });
 
 test("duplicate identity across paths blocks publication but a same-path update passes", async (t) => {
   const { vault, ingest, run, source, workspace } = await prepare(t);
   await source();
-  const { id } = await ingest.allocateKnowledgeId("concept");
+  const { id } = await ingest.allocateKnowledgeId("concept", run.run_id);
   const content = knowledgeMarkdown({ id, type: "concept", title: "Note", sourceRefs: [run.source_id] });
   const target = knowledgePath("concept", id, "note");
   await vault.services.vault.publish([{ target, content }]);
   const duplicate = await workspace.writeCandidate({
     id, kind: "knowledge", action: "create", content, target: knowledgePath("concept", id, "other"),
   });
-  const rejected = await ingest.commit();
+  const rejected = await ingest.commit(run.run_id);
   assert.equal(rejected.ok, false);
   assert.ok(rejected.report?.errors.some((error) => error.code === "ID_DUPLICATE"));
   await workspace.removeCandidate(duplicate.staged_path);
-  await ingest.stage({ kind: "knowledge", action: "update", id, content: content + "\nRevised" });
-  assert.equal((await ingest.commit()).ok, true);
+  await ingest.stage({ kind: "knowledge", action: "update", id, content: content + "\nRevised" }, run.run_id);
+  assert.equal((await ingest.commit(run.run_id)).ok, true);
   assert.match(await readFile(join(vault.root, target), "utf8"), /Revised/);
 });
 
 test("maps and index resolve the same Markdown links and wikilinks before and after publication", async (t) => {
-  const { vault, ingest, source } = await prepare(t);
+  const { vault, ingest, run, source } = await prepare(t);
   const note = await source();
   const content = `[bad](missing.md) [[absent]] [ok](${note.target}) [web](https://example.org)`;
-  const index = await ingest.stage({ kind: "index", action: "create", content });
-  const map = await ingest.stage({ kind: "map", action: "create", target: "Atlas", content });
-  const staged = await ingest.lint();
-  const sourceContent = await ingest.readStage(note.staged_path);
+  const index = await ingest.stage({ kind: "index", action: "create", content }, run.run_id);
+  const map = await ingest.stage({ kind: "map", action: "create", target: "Atlas", content }, run.run_id);
+  const staged = await ingest.lint(run.run_id);
+  const sourceContent = await ingest.readStage(note.staged_path, run.run_id);
   assert.ok(sourceContent);
   await vault.services.vault.publish([
     { target: note.target, content: sourceContent },

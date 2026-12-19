@@ -8,7 +8,7 @@ import type { BuiltContext, ContextBuilder } from "./context-builder.ts";
 import type { RetrievalResult, RetrievalService, RetrieverFailure } from "./retrieval-service.ts";
 import { dedupeAcrossLibraries } from "../adapters/retrieval/library-fusion.ts";
 import type { LibraryIssue, LibraryRef } from "../domain/library.ts";
-import type { RetrievalHit } from "../domain/retrieval.ts";
+import { DEFAULT_FUSED_TOP_K, type RetrievalHit } from "../domain/retrieval.ts";
 import type { DuplicatePolicy, LibraryFusion, LibraryList } from "../ports/library-fusion.ts";
 
 /** Thrown when the project offers nothing to answer from. */
@@ -58,7 +58,7 @@ export class FederatedQueryService {
     const { containers, issues, fusion, context, duplicatePolicy } = this.options;
     if (containers.length === 0 && issues.length === 0) throw new Error(NO_LIBRARY_MESSAGE);
 
-    const topK = options.topK ?? this.options.fusedTopK ?? 10;
+    const topK = options.topK ?? this.options.fusedTopK ?? DEFAULT_FUSED_TOP_K;
     const settled = await Promise.allSettled(
       containers.map((container) => container.retrieval.retrieve(question, { topK })),
     );
@@ -108,9 +108,10 @@ export function queryDiagnostics({ issues, reports }: FederatedQueryResult) {
     if (detail) reasons.unshift(detail);
     warnings.push(`${library.label}: ${status} — ${reasons.join("; ")}`);
   }
-  const unavailable = reports.every((report) => report.status === "failed");
-  if (unavailable) warnings.unshift("Retrieval unavailable. All libraries failed.");
-  return { warnings, unavailable };
+  const answered = reports.some((report) => report.status !== "failed");
+  const status: RetrievalResult["status"] = !answered ? "failed" : warnings.length ? "degraded" : "ok";
+  if (status === "failed") warnings.unshift("Retrieval unavailable. All libraries failed.");
+  return { warnings, status };
 }
 
 /** One line per answered library, plus every library that was skipped. */

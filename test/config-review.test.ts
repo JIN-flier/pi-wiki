@@ -30,6 +30,7 @@ test("invalid configuration stops writes before creating the index", async (t) =
     ["ingest: [", /YAML/],
     ["[]", /config must be object/],
     ["ingest: null", /ingest must be object/],
+    ["retrieval: { retrievers: { unknown: { enabled: true } } }", /unknown.enabled/],
     ["retrieval: { retrievers: [] }", /retrieval.retrievers must be object/],
     ["ingest: { max_attempts: false }", /ingest.max_attempts.*integer/],
     ["retrieval: { retrievers: { wiki: { enabled: 1 } } }", /wiki.enabled.*boolean/],

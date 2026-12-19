@@ -18,20 +18,6 @@ async function copyIndex(source: string, target: string): Promise<void> {
   }
 }
 
-async function prepareLegacy(dbPath: string): Promise<void> {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
-    if (!(names.has("docs") && names.has("docs_fts")) && !names.has("pi_wiki_index")) {
-      throw new Error(`Refusing to replace an unrelated database: ${dbPath}`);
-    }
-  } finally {
-    db.close();
-  }
-  const dir = await mkdtemp(join(dirname(dbPath), "previous-index-"));
-  await copyIndex(dbPath, join(dir, basename(dbPath)));
-}
-
 export class QmdIndexer implements Indexer {
   private readonly dbPath: string;
   private readonly vector: VectorConfig;
@@ -59,7 +45,7 @@ export class QmdIndexer implements Indexer {
     const { createStore } = await loadQmd();
     assertIndexFiles(this.dbPath, this.root);
     const current = inspectIndex(this.dbPath, this.root);
-    if (current.status === "unusable") await prepareLegacy(this.dbPath);
+    if (current.status === "unusable") throw new Error(`Refusing to replace an unusable database: ${current.message}`);
     const scratch = await mkdtemp(join(tmpdir(), "pi-wiki-qmd-"));
     try {
       const dbPath = join(scratch, "next.db");

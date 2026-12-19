@@ -1,17 +1,12 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createWikiCore } from "../core/application/core.ts";
 import { knowledgePath } from "../core/domain/identity.ts";
-import { knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
+import { hashTree, knowledgeMarkdown, sourceMarkdown } from "./helpers/vault.ts";
 import { makeHome, makeMinimalVault, tempDir, writeProjectConfig, writeRegistry } from "./helpers/core.ts";
-
-function sha256(bytes: Buffer | string): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
 
 async function world(t: TestContext) {
   const home = await makeHome(t);
@@ -101,12 +96,12 @@ test("a symlinked staging directory cannot redirect candidate writes outside", a
   assert.equal(existsSync(join(w.outside, "maps", "Atlas.md")), false);
 });
 
-test("a symlinked manifest or transaction directory cannot escape the vault on commit", async (t) => {
+async function prepareCommit(t: TestContext) {
   const w = await world(t);
   const run = await prepareRun(w);
-  await w.core.stageWrite({
-    vault_label: "v",
-    run_id: run.run_id,
+  const key = { vault_label: "v", run_id: run.run_id, project: { root: w.project } };
+  const change = await w.core.stageWrite({
+    ...key,
     kind: "source",
     action: "create",
     content: sourceMarkdown({
@@ -115,14 +110,27 @@ test("a symlinked manifest or transaction directory cannot escape the vault on c
       sha256: run.input_sha256,
       originalFile: run.input_original_name,
     }),
-    project: { root: w.project },
   });
+  return { ...w, key, target: change.target };
+}
+
+test("commit refuses a symlinked manifest without changing its target", async (t) => {
+  const w = await prepareCommit(t);
   const manifest = join(w.root, ".wiki", "manifest.json");
   await symlink(w.outsideFile, manifest);
   const before = await readFile(w.outsideFile, "utf8");
-  const result = await w.core.commit({ vault_label: "v", run_id: run.run_id, project: { root: w.project } });
-  assert.equal(result.ok, false);
+  await assert.rejects(w.core.commit(w.key), /symbolic link/);
+  assert.equal(existsSync(join(w.root, w.target)), false);
   assert.equal(await readFile(w.outsideFile, "utf8"), before);
+});
+
+test("commit refuses a symlinked transaction directory before publishing files", async (t) => {
+  const w = await prepareCommit(t);
+  await symlink(w.outside, join(w.root, ".wiki", "transactions"));
+  const before = await hashTree(w.outside);
+  await assert.rejects(w.core.commit(w.key), /symbolic link/);
+  assert.deepEqual(await hashTree(w.outside), before);
+  assert.equal(existsSync(join(w.root, w.target)), false);
 });
 
 test("config file paths through symlinks are refused without touching the target", async (t) => {
@@ -130,8 +138,6 @@ test("config file paths through symlinks are refused without touching the target
   const base = await tempDir(t, "pi-wiki-symlink-config-");
   const project = join(base, "project");
   await mkdir(join(project, ".pi"), { recursive: true });
-  const outside = join(base, "outside.json");
-  await writeFile(outside, '{"keep": true}\n', "utf8");
   await writeRegistry(home, {});
   // Project `.pi` directory is a symlink to outside.
   const outsideDir = join(base, "outside-pi");
@@ -146,7 +152,6 @@ test("config file paths through symlinks are refused without touching the target
     /configuration path escapes|symbolic link/,
   );
   assert.equal(await readFile(join(outsideDir, "pi-wiki.json"), "utf8"), '{"keep": true}\n');
-  assert.equal(await readFile(outside, "utf8"), '{"keep": true}\n');
   assert.equal(existsSync(join(project, "knowledge")), false);
 
   // Global `~/.pi` points outside HOME.
@@ -163,5 +168,5 @@ test("config file paths through symlinks are refused without touching the target
     /configuration path escapes|symbolic link/,
   );
   assert.equal(existsSync(join(outsidePi, "pi-wiki.yaml")), false);
-  assert.equal(sha256("unchanged"), sha256("unchanged"));
+  assert.equal(existsSync(join(project2, "knowledge")), false);
 });

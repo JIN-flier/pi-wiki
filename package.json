@@ -24,8 +24,7 @@
     "init:vault": "node scripts/init-vault.ts",
     "lint:vault": "node scripts/lint-vault.ts",
     "rebuild:index": "node scripts/rebuild-index.ts",
-    "serve:http": "node mcp/serve-http.ts",
-    "migrate:config": "node scripts/migrate-config.ts"
+    "serve:http": "node mcp/serve-http.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",

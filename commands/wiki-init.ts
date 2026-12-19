@@ -9,6 +9,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import type { WikiCore } from "../core/application/core.ts";
 import { describeWikiError } from "../core/domain/errors.ts";
 import { renderInitResult } from "../core/application/vault-init.ts";
+import { parseInitTokens, type InitArgs } from "./init-args.ts";
 import { notify } from "./wiki-ingest.ts";
 import { projectContextFrom } from "./context.ts";
 
@@ -19,36 +20,11 @@ export function registerInitCommand(pi: ExtensionAPI, core: WikiCore): void {
   });
 }
 
-export interface InitArgs {
-  vault_label: string;
-  vault_path: string;
-}
+export type { InitArgs } from "./init-args.ts";
 
 export function parseInitArgs(args: string): InitArgs | { error: string } {
   const tokens = args.match(/"[^"]*"|'[^']*'|\S+/g)?.map((token) => token.replace(/^["']|["']$/g, "")) ?? [];
-  let label: string | undefined;
-  let path: string | undefined;
-  const positional: string[] = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index]!;
-    if (token === "--label" || token === "--vault-label") {
-      label = tokens[index + 1];
-      index += 1;
-    } else if (token === "--path" || token === "--vault-path") {
-      path = tokens[index + 1];
-      index += 1;
-    } else if (token.startsWith("--")) {
-      return { error: `unknown option ${token}; usage: /wiki-init <vault_label> <vault_path>` };
-    } else {
-      positional.push(token);
-    }
-  }
-  if (!label) label = positional.shift();
-  if (!path) path = positional.shift();
-  if (!label || !path || positional.length > 0) {
-    return { error: "usage: /wiki-init <vault_label> <vault_path> (relative paths are resolved against this project)" };
-  }
-  return { vault_label: label, vault_path: path };
+  return parseInitTokens(tokens, "pi");
 }
 
 async function handle(core: WikiCore, args: string, ctx: ExtensionCommandContext): Promise<void> {

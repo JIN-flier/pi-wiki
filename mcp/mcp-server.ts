@@ -4,6 +4,7 @@
  * no run, project or vault state. Everything explicit lives in the tool call:
  * vault_label and run_id.
  */
+import pkg from "../package.json" with { type: "json" };
 import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import type { WikiCore } from "../core/application/core.ts";
 import { describeWikiError } from "../core/domain/errors.ts";
@@ -11,7 +12,7 @@ import { readTools } from "./tools/read.ts";
 import { writeTools } from "./tools/write.ts";
 
 export const SERVER_NAME = "pi-wiki";
-export const SERVER_VERSION = "0.3.0";
+export const SERVER_VERSION = pkg.version;
 export const LIBRARIES_URI = "wiki://libraries";
 
 export function allTools(core: WikiCore) {

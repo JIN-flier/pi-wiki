@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { WikiCore } from "../core/application/core.ts";
 import type { PreparedRun } from "../core/application/ingest-service.ts";
+import { queryDiagnostics } from "../core/application/federated-query-service.ts";
 import { renderReadEntity } from "../core/application/read-published.ts";
 import { formatLintReport } from "./wiki-lint.ts";
 import { projectContextFrom } from "../commands/context.ts";
@@ -190,7 +191,7 @@ export function registerStagingTools(pi: ExtensionAPI, core: WikiCore): void {
     parameters: Type.Object({
       vault_label: VAULT_LABEL,
       query: Type.String({ description: "Topic or keywords" }),
-      top_k: Type.Optional(Type.Number({ description: "How many fused hits to return" })),
+      top_k: Type.Optional(Type.Integer({ minimum: 1, description: "How many fused hits to return" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const result = await core.search({
@@ -205,27 +206,12 @@ export function registerStagingTools(pi: ExtensionAPI, core: WikiCore): void {
             hit.metadata?.title ?? "",
           )} | library=${hit.library} | via ${hit.retrievedBy.join(",")}${hit.snippet ? `\n   ${hit.snippet}` : ""}`,
       );
-      const failures = result.reports.flatMap((report) => {
-        const parts = (report.failures ?? []).map(({ retriever, message }) => `${report.library.label} ${retriever}: ${message}`);
-        if (report.status !== "ok" && report.detail) parts.push(`${report.library.label}: ${report.detail}`);
-        return parts;
-      });
-      const status = result.reports.length > 0 && result.reports.every((report) => report.status === "failed")
-        ? "failed"
-        : result.reports.some((report) => report.status !== "ok")
-          ? "degraded"
-          : "ok";
-      if (failures.length > 0 || result.issues.length > 0) {
-        const label = status === "failed" ? "Retrieval unavailable" : "Retrieval degraded";
-        const reasons = [
-          ...failures,
-          ...result.issues.map((issue) => `${issue.code}: ${issue.root} ${issue.message}`),
-        ];
-        lines.unshift(`${label}. ${reasons.join("; ")}`);
-      }
-      for (const notice of [...result.notices, ...result.ambiguities]) lines.unshift(notice);
+      const { warnings, status } = queryDiagnostics(result);
+      if (status === "ok" && !lines.length) lines.push("no matches");
+      if (status === "degraded") warnings.unshift("Retrieval degraded.");
+      lines.unshift(...result.notices, ...warnings, ...result.ambiguities);
       return {
-        content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "no matches" }],
+        content: [{ type: "text", text: lines.join("\n") }],
         details: { status, hits: result.hits, reports: result.reports, library: params.vault_label },
       };
     },

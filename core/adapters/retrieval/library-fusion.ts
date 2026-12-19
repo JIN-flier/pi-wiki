@@ -13,7 +13,7 @@
  * Both share one duplicate rule, so a subject held by several libraries costs
  * one slot instead of one slot each.
  */
-import { hitKey, type RetrievalHit } from "../../domain/retrieval.ts";
+import { DEFAULT_RRF_K as RRF_K, hitKey, type RetrievalHit } from "../../domain/retrieval.ts";
 import type {
   DuplicatePolicy,
   LibraryFusion,
@@ -22,8 +22,6 @@ import type {
   LibraryList,
 } from "../../ports/library-fusion.ts";
 import { RrfFusion } from "./rrf-fusion.ts";
-
-const RRF_K = 60;
 
 /** Minimum normalised title length before two titles count as the same subject. */
 const MERGE_TITLE_MIN = 8;

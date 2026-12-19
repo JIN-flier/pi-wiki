@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { IndexDocument } from "../../ports/indexer.ts";
-import type { RetrievalHit, RetrievalOptions } from "../../domain/retrieval.ts";
+import { DEFAULT_RETRIEVER_TOP_K, type RetrievalHit, type RetrievalOptions } from "../../domain/retrieval.ts";
 import type { Retriever } from "../../ports/retriever.ts";
 import type { VaultReader } from "../../ports/vault-repository.ts";
 import { queryTerms } from "../retrieval/text-analyzer.ts";
@@ -26,7 +26,7 @@ export class QmdRetriever implements Retriever {
   private readonly library: string;
   private readonly root: string;
 
-  constructor(dbPath: string, vault: VaultReader, root: string, defaultTopK = 20, library = "local") {
+  constructor(dbPath: string, vault: VaultReader, root: string, defaultTopK = DEFAULT_RETRIEVER_TOP_K, library = "local") {
     this.dbPath = dbPath;
     this.vault = vault;
     this.root = root;

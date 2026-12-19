@@ -13,9 +13,8 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { ContextBuilder } from "./context-builder.ts";
 import { FederatedQueryService, type FederatedQueryResult } from "./federated-query-service.ts";
-import { readPublished, type ReadEntity } from "./read-published.ts";
+import { findPublishedEntity, readPublished, type ReadEntity } from "./read-published.ts";
 import { runInit, type InitResult } from "./vault-init.ts";
-import { migrateFilenames, type FilenameMigrationResult } from "./filename-migration.ts";
 import { createReadContainer, type ReadContainer } from "../bootstrap/create-read-container.ts";
 import { createServices, type WikiServices } from "../bootstrap/create-services.ts";
 import { loadConfig } from "../bootstrap/config.ts";
@@ -41,7 +40,6 @@ import {
   FEDERATED_TOTAL_CHARS,
 } from "../bootstrap/federation-defaults.ts";
 import { WikiError } from "../domain/errors.ts";
-import { INDEX_DOC_PATH } from "../domain/identity.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { isReadableVault } from "../domain/vault-layout.ts";
@@ -163,8 +161,6 @@ export interface WikiCore {
   commit(input: RunInput): Promise<CommitResult>;
   abandon(input: RunInput): Promise<{ vault_label: string; run_id: string; abandoned: boolean }>;
   index(input: IndexInput): Promise<IndexStatus & { vault_label: string }>;
-  /** Internal maintenance operation; not exposed as an MCP or Pi tool. */
-  migrateFilenames(input: VaultRunInput & { apply?: boolean }): Promise<FilenameMigrationResult>;
   close(): void;
 }
 
@@ -218,27 +214,9 @@ class Core implements WikiCore {
   }
 
   async listLibraries(input: { project?: ProjectContext } = {}): Promise<LibraryListing> {
-    this.assertLegacyEnvironment();
     const { snapshot, notices } = await this.refreshRegistry();
     const issues: LibraryIssue[] = [];
     const projectScope = input.project ? await this.projectScope(input.project) : null;
-    if (projectScope?.config) {
-      const known = new Set(Object.keys(snapshot.config.vaults));
-      for (const [key, labels] of [
-        ["managed-vaults", projectScope.config.managed],
-        ["linked-vaults", projectScope.config.linked],
-      ] as const) {
-        for (const label of labels) {
-          if (!known.has(label)) {
-            issues.push({
-              root: projectScope.file,
-              code: "CONFIG_INVALID",
-              message: `${key} references unknown vault label "${label}"`,
-            });
-          }
-        }
-      }
-    }
     const labels = projectScope?.config
       ? [...projectScope.config.managed, ...projectScope.config.linked]
       : Object.keys(snapshot.config.vaults);
@@ -278,8 +256,10 @@ class Core implements WikiCore {
   }
 
   async search(input: SearchInput): Promise<SearchResult> {
-    this.assertLegacyEnvironment();
     if (typeof input.query !== "string") throw new WikiError("INVALID_INPUT", "query must be a string");
+    if (input.top_k !== undefined && (!Number.isSafeInteger(input.top_k) || input.top_k < 1)) {
+      throw new WikiError("INVALID_INPUT", "top_k must be a positive integer");
+    }
     const scope = input.project ? await this.projectScope(input.project) : null;
     const registryResult = await this.refreshRegistry();
     let snapshot = registryResult.snapshot;
@@ -313,6 +293,7 @@ class Core implements WikiCore {
       throw new WikiError("INVALID_INPUT", "vault_label is required");
     }
 
+    if (labels.length === 0) throw new WikiError("UNKNOWN_LIBRARY", "no available library to answer from");
     for (const label of labels) {
       if (!snapshot.config.vaults[label]) {
         throw new WikiError(
@@ -386,23 +367,12 @@ class Core implements WikiCore {
           issues,
           fusion: createLibraryFusion(DEFAULT_LIBRARY_FUSION),
           context: new ContextBuilder(new FederatedEntityResolver(vaultMap), {
-            totalChars: FEDERATED_TOTAL_CHARS,
+            totalChars: containers.length > 1 ? FEDERATED_TOTAL_CHARS : undefined,
           }),
           duplicatePolicy: DEFAULT_DUPLICATE_POLICY,
-          fusedTopK: containers[0]?.entry.container.fusedTopK ?? 10,
+          fusedTopK: containers[0]?.entry.container.fusedTopK,
         });
-        let result: FederatedQueryResult;
-        try {
-          result = await service.query(input.query, { ...(input.top_k !== undefined ? { topK: input.top_k } : {}) });
-        } catch (error) {
-          if (containers.length === 0 && issues.length === 0) {
-            throw new WikiError(
-              "UNKNOWN_LIBRARY",
-              `no available library to answer from (${labels.join(", ")})`,
-            );
-          }
-          throw error;
-        }
+        const result = await service.query(input.query, { topK: input.top_k });
         const ambiguities = await findAmbiguities(containers, result.hits);
         return {
           ...result,
@@ -417,30 +387,14 @@ class Core implements WikiCore {
   }
 
   async read(input: ReadInput): Promise<ReadResult> {
-    this.assertLegacyEnvironment();
     if (!input.vault_label) throw new WikiError("INVALID_INPUT", "vault_label is required");
-    if (!input.id && !input.path) throw new WikiError("INVALID_INPUT", "pass id or path");
     return this.withRead(input.vault_label, input.project, async (entry, notices) => {
-      let entity: ReadEntity;
-      try {
-        const { id, path } = input;
-        if (id === undefined && path !== undefined && (path === INDEX_DOC_PATH || path.startsWith("maps/"))) {
-          const body = await entry.container.readNavigation(path);
-          if (body === null) throw new WikiError("NOT_FOUND", "no published navigation page matches the given path");
-          entity = { path, body };
-        } else {
-          entity = await readPublished([entry.container.vault], { id, path });
-        }
-      } catch (error) {
-        if (error instanceof WikiError) throw error;
-        throw new WikiError("INVALID_INPUT", messageOf(error));
-      }
+      const entity = await readPublished(entry.container.vault, input);
       return { library: input.vault_label, entity, notices };
     });
   }
 
   async init(input: InitInput): Promise<InitResult> {
-    this.assertLegacyEnvironment();
     const result = await runInit(
       {
         vault_label: input.vault_label,
@@ -462,7 +416,6 @@ class Core implements WikiCore {
   }
 
   async prepareNext(input: VaultRunInput): Promise<PrepareOutcome & { vault_label: string }> {
-    this.assertLegacyEnvironment();
     return this.withMaintain(input.vault_label, input.project, async (entry) => {
       const outcome = await entry.services.ingestService.prepareNext();
       return { ...outcome, vault_label: input.vault_label };
@@ -470,7 +423,6 @@ class Core implements WikiCore {
   }
 
   async allocateId(input: AllocateInput): Promise<{ vault_label: string; run_id: string; id: string; target?: string }> {
-    this.assertLegacyEnvironment();
     if (!isKnowledgeType(input.type)) {
       throw new WikiError("INVALID_INPUT", "type must be concept, method, topic or question");
     }
@@ -485,7 +437,6 @@ class Core implements WikiCore {
   }
 
   async stageWrite(input: StageWriteInput): Promise<StagedChange & { vault_label: string; run_id: string }> {
-    this.assertLegacyEnvironment();
     const kinds: ChangeKind[] = ["source", "knowledge", "map", "index"];
     if (!kinds.includes(input.kind as ChangeKind)) throw new WikiError("INVALID_INPUT", `kind must be one of ${kinds.join(", ")}`);
     const action = (input.action ?? "create") as ChangeAction;
@@ -513,7 +464,6 @@ class Core implements WikiCore {
   }
 
   async stageRead(input: RunInput & { path?: string; target?: string }): Promise<string> {
-    this.assertLegacyEnvironment();
     return this.withMaintain(input.vault_label, input.project, async (entry) => {
       const content = input.path
         ? await entry.services.ingestService.readStage(input.path, input.run_id)
@@ -526,7 +476,6 @@ class Core implements WikiCore {
   }
 
   async stageList(input: RunInput): Promise<{ vault_label: string; run_id: string; status: string; changes: StagedChange[] }> {
-    this.assertLegacyEnvironment();
     return this.withMaintain(input.vault_label, input.project, async (entry) => {
       const result = await entry.services.ingestService.listStage(input.run_id);
       return { ...result, vault_label: input.vault_label };
@@ -534,7 +483,6 @@ class Core implements WikiCore {
   }
 
   async lint(input: LintInput): Promise<LintReport> {
-    this.assertLegacyEnvironment();
     if (input.scope !== "staged" && input.scope !== "vault") {
       throw new WikiError("INVALID_INPUT", "scope must be staged or vault");
     }
@@ -552,14 +500,12 @@ class Core implements WikiCore {
   }
 
   async commit(input: RunInput): Promise<CommitResult> {
-    this.assertLegacyEnvironment();
     return this.withMaintain(input.vault_label, input.project, async (entry) =>
       entry.services.ingestService.commit(input.run_id),
     );
   }
 
   async abandon(input: RunInput): Promise<{ vault_label: string; run_id: string; abandoned: boolean }> {
-    this.assertLegacyEnvironment();
     return this.withMaintain(input.vault_label, input.project, async (entry) => {
       const result = await entry.services.ingestService.abandon(input.run_id);
       return { ...result, vault_label: input.vault_label };
@@ -567,7 +513,6 @@ class Core implements WikiCore {
   }
 
   async index(input: IndexInput): Promise<IndexStatus & { vault_label: string }> {
-    this.assertLegacyEnvironment();
     const action = input.action ?? "sync";
     if (action !== "sync" && action !== "rebuild") {
       throw new WikiError("INVALID_INPUT", "action must be sync or rebuild");
@@ -578,13 +523,6 @@ class Core implements WikiCore {
         : await entry.services.indexService.sync();
       return { ...status, vault_label: input.vault_label };
     });
-  }
-
-  async migrateFilenames(input: VaultRunInput & { apply?: boolean }): Promise<FilenameMigrationResult> {
-    this.assertLegacyEnvironment();
-    return this.withMaintain(input.vault_label, input.project, async (entry) =>
-      migrateFilenames(entry.services, input.apply === true),
-    );
   }
 
   close(): void {
@@ -598,15 +536,6 @@ class Core implements WikiCore {
   }
 
   // ----- internal ---------------------------------------------------------
-
-  private assertLegacyEnvironment(): void {
-    if (process.env.PI_WIKI_ROOT) {
-      throw new WikiError(
-        "INVALID_INPUT",
-        "PI_WIKI_ROOT is no longer supported; register the vault under a label in ~/.pi/pi-wiki.yaml and pass vault_label",
-      );
-    }
-  }
 
   private async refreshRegistry(): Promise<{ snapshot: RegistrySnapshot; notices: string[] }> {
     const { snapshot, warning } = await this.registryStore.refresh();
@@ -630,7 +559,8 @@ class Core implements WikiCore {
     let info;
     try {
       info = await stat(rawRoot);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       throw new WikiError("INVALID_INPUT", `project directory does not exist: ${rawRoot}`);
     }
     if (!info.isDirectory()) throw new WikiError("INVALID_INPUT", `project path is not a directory: ${rawRoot}`);
@@ -766,11 +696,14 @@ class Core implements WikiCore {
     }, { stateDir: this.stateDir });
   }
 
-  private configHash(root: string): Promise<string> {
-    return readFile(join(root, ".wiki", "config.yaml")).then(
-      (bytes) => sha256(bytes),
-      (error: NodeJS.ErrnoException) => `missing:${error.code ?? "ERR"}`,
-    );
+  private async configHash(root: string): Promise<string> {
+    const file = join(root, ".wiki", "config.yaml");
+    try {
+      return sha256(await readFile(file));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+      throw new WikiError("INVALID_CONFIG", `${file}: ${messageOf(error)}`, { cause: error });
+    }
   }
 
   private pruneCaches(snapshot: RegistrySnapshot): void {
@@ -881,15 +814,12 @@ async function findAmbiguities(
     for (const hit of group) {
       const container = containers.find((item) => item.label === hit.library);
       if (!container) continue;
-      try {
-        const entity = await readPublished([container.entry.container.vault], { id: hit.id });
-        const digest = sha256(JSON.stringify(entity.frontmatter) + "\0" + entity.body);
-        const list = versions.get(digest) ?? [];
-        list.push(hit.library);
-        versions.set(digest, list);
-      } catch {
-        // A hit that disappeared is already handled by the resolver.
-      }
+      const entity = await findPublishedEntity(container.entry.container.vault, { id: hit.id });
+      if (!entity) continue;
+      const digest = sha256(JSON.stringify(entity.frontmatter) + "\0" + entity.body);
+      const list = versions.get(digest) ?? [];
+      list.push(hit.library);
+      versions.set(digest, list);
     }
     if (versions.size > 1) {
       warnings.push(

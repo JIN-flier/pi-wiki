@@ -10,6 +10,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   INDEX_DOC_PATH,
+  MAP_LIST_PATH,
   isSafeRelativePath,
   knowledgePath,
   mapPath,
@@ -38,7 +39,7 @@ import type {
   IngestWorkspace,
   StagedChange,
 } from "../ports/ingest-workspace.ts";
-import type { ManifestEntry, ManifestRepository } from "../ports/manifest-repository.ts";
+import type { ManifestData, ManifestEntry, ManifestRepository } from "../ports/manifest-repository.ts";
 import type { CommitJournal, JournalError, JournalFile, JournalStep, TransactionStore } from "../ports/transaction-store.ts";
 import type { VaultRepository } from "../ports/vault-repository.ts";
 
@@ -401,6 +402,7 @@ export class IngestService {
       throw new Error(`Original would overwrite the source note: ${source.target}`);
     }
 
+    const manifest = await this.manifest.load();
     const contents = new Map<string, string>();
     const steps: JournalStep[] = [];
     for (const change of changes) {
@@ -443,7 +445,7 @@ export class IngestService {
 
     try {
       await this.publishFiles(journal);
-      await this.mergeManifest(state, changes, contents);
+      await this.mergeManifest(manifest, state, changes, contents);
     } catch (error) {
       // Keep the journal at "committing"; recovery finishes or undoes the run.
       state.error = messageOf(error);
@@ -548,9 +550,7 @@ export class IngestService {
 
   private async canRollForward(journal: CommitJournal): Promise<boolean> {
     for (const step of journal.steps) {
-      const candidate = await fileDigest(step.staged_path);
-      if (!candidate || (step.sha256 && candidate !== step.sha256)) return false;
-      step.sha256 ??= candidate;
+      if (await fileDigest(step.staged_path) !== step.sha256) return false;
     }
     for (const original of journal.originals) {
       if (await fileDigest(this.vault.absolute(original.to)) === journal.input_sha256) continue;
@@ -563,10 +563,7 @@ export class IngestService {
     for (const { file, target, source, sha256 } of journalFiles(journal)) {
       const current = await fileDigest(this.vault.absolute(target));
       if (current === sha256) continue;
-      if (file.before_sha256 === undefined && "action" in file && file.action === "update") {
-        throw new Error(`Legacy journal cannot prove the previous contents of ${target}`);
-      }
-      if (file.applied || current !== (file.before_sha256 ?? null)) {
+      if (file.applied || current !== file.before_sha256) {
         throw new Error(`Target changed during recovery: ${target}`);
       }
       await this.vault.copyIntoVault(source, target, {
@@ -585,8 +582,7 @@ export class IngestService {
       try {
         const current = await fileDigest(this.vault.absolute(target));
         if (current === file.before_sha256) continue;
-        if (file.before_sha256 === undefined && !file.backup_path && current === null) continue;
-        if (file.before_sha256 === undefined || (current && current !== sha256)) {
+        if (current !== null && current !== sha256) {
           throw new Error("cannot establish ownership of current bytes");
         }
         if (file.before_sha256 === null) {
@@ -623,11 +619,11 @@ export class IngestService {
   }
 
   private async mergeManifest(
+    current: ManifestData,
     state: IngestState,
     changes: StagedChange[],
     contents: Map<string, string>,
   ): Promise<void> {
-    const current = await this.manifest.load();
     const entries = new Map<string, ManifestEntry>();
     for (const entry of [...current.sources, ...current.knowledge]) entries.set(entry.id, entry);
 
@@ -711,7 +707,8 @@ export class IngestService {
     try {
       const parsed = JSON.parse(await readFile(join(this.config.committedDir, `${runId}.json`), "utf8")) as { run_id?: string; status?: string };
       return parsed.run_id === runId && parsed.status === "committed";
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return false;
     }
   }
@@ -861,12 +858,7 @@ export class IngestService {
     for (const runId of await this.listRuns()) {
       const workspace = await this.openWorkspace(runId);
       if (!workspace) continue;
-      let staged: IngestState;
-      try {
-        staged = await workspace.readState();
-      } catch {
-        continue;
-      }
+      const staged = await workspace.readState();
       if (staged.input_sha256 !== inputSha256) continue;
       if (staged.status === "committing" || staged.status === "index_pending") continue;
       await this.discardWorkspace(workspace);
@@ -884,7 +876,8 @@ function* journalFiles(journal: CommitJournal) {
 }
 
 function mapPathFor(request: StageRequest): string {
-  const raw = (request.target ?? request.id ?? "").replace(/^maps\//, "").replace(/\.md$/, "");
+  const name = request.target ?? request.id ?? "";
+  const raw = (name.startsWith(MAP_LIST_PATH) ? name.slice(MAP_LIST_PATH.length) : name).replace(/\.md$/, "");
   if (!raw || !isSafeRelativePath(raw)) throw new Error("map candidates need a plain name, e.g. AI");
   return mapPath(raw);
 }

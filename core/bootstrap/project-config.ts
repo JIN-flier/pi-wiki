@@ -43,12 +43,6 @@ export function parseProjectConfig(text: string, file: string): ProjectConfig {
     fail(file, "top level must be an object");
   }
   const raw = parsed as Record<string, unknown>;
-  if ("libraries" in raw) {
-    fail(
-      file,
-      'legacy "libraries" format is no longer read; run scripts/migrate-config.ts for a report and rewrite the file using managed-vaults / linked-vaults labels',
-    );
-  }
   for (const key of Object.keys(raw)) {
     if (key !== MANAGED_KEY && key !== LINKED_KEY) fail(file, `unknown field "${key}"`);
   }

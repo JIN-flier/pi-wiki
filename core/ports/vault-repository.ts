@@ -51,7 +51,11 @@ export interface VaultReader {
   snapshot(): Promise<Pick<VaultSnapshot, "sources" | "knowledge">>;
 }
 
-export interface VaultRepository extends VaultReader {
+export interface PublishedReader extends VaultReader {
+  readNavigation(path: string): Promise<string | null>;
+}
+
+export interface VaultRepository extends PublishedReader {
   readonly root: string;
   /** Absolute path for a vault-relative path. Throws on unsafe input. */
   absolute(relPath: string): string;

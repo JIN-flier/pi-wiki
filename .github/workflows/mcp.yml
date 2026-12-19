@@ -17,24 +17,29 @@ jobs:
         run: |
           home="$(mktemp -d)"
           mkdir -p "$home/.pi"
-          cat > "$home/.pi/pi-wiki.yaml" <<'YAML'
-          version: 1
-          server:
-            port: 43199
-          vaults: {}
-          YAML
-          HOME="$home" node mcp/serve-http.ts 2>/tmp/pi-wiki-http.err &
+          port="$(node -e '
+            const server = require("node:net").createServer()
+            server.listen(0, "127.0.0.1", () => {
+              console.log(server.address().port)
+              server.close()
+            })
+          ')"
+          url="http://127.0.0.1:$port/mcp"
+          printf 'version: 1\nserver:\n  port: %s\nvaults: {}\n' "$port" > "$home/.pi/pi-wiki.yaml"
+          HOME="$home" node mcp/serve-http.ts 2>"$home/server.log" &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 50); do
-            if grep -q "listening on http://127.0.0.1:43199/mcp" /tmp/pi-wiki-http.err; then break; fi
+            if grep -Fq "listening on $url" "$home/server.log" || ! kill -0 "$pid"; then break; fi
             sleep 0.1
           done
-          curl -fsS -X POST http://127.0.0.1:43199/mcp \
+          grep -Fq "listening on $url" "$home/server.log" || { cat "$home/server.log"; exit 1; }
+          curl -fsS -X POST "$url" \
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json, text/event-stream' \
-            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1"}}}' > /tmp/pi-wiki-init.txt
-          curl -fsS -X POST http://127.0.0.1:43199/mcp \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1"}}}' \
+            | sed -n 's/^data: //p' | jq -e '.result.protocolVersion == "2025-11-25"'
+          curl -fsS -X POST "$url" \
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \

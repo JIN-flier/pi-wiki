@@ -12,26 +12,9 @@ import { describeWikiError } from "../core/domain/errors.ts";
 import { readRegistryDisk } from "../core/bootstrap/registry.ts";
 import { startHttpServer } from "./http.ts";
 
-const LEGACY_FLAGS = ["--project", "--allow-linked"];
-
-export function legacyStartupProblem(argv: string[], env: NodeJS.ProcessEnv): string | null {
-  const legacy = argv.find((arg) => LEGACY_FLAGS.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
-  if (legacy) {
-    return `${legacy} is no longer supported: MCP has no project binding. Start node mcp/serve-http.ts with no arguments and use vault_label in tool calls; run scripts/migrate-config.ts to convert old project files.`;
-  }
-  if (env.PI_WIKI_ROOT) {
-    return "PI_WIKI_ROOT is no longer supported: register vaults in ~/.pi/pi-wiki.yaml under vault_label and pass vault_label in tool calls.";
-  }
-  if (argv.length > 0) {
-    return `unknown argument: ${argv[0]}. Usage: node mcp/serve-http.ts`;
-  }
-  return null;
-}
-
 async function main(): Promise<void> {
-  const legacy = legacyStartupProblem(process.argv.slice(2), process.env);
-  if (legacy) {
-    console.error(legacy);
+  if (process.argv.length > 2) {
+    console.error(`unknown argument: ${process.argv[2]}. Usage: node mcp/serve-http.ts`);
     process.exitCode = 1;
     return;
   }
@@ -71,9 +54,6 @@ async function main(): Promise<void> {
   process.once("SIGTERM", shutdown);
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && new URL(import.meta.url).pathname === process.argv[1];
-
-if (invokedDirectly) {
+if (import.meta.main) {
   await main();
 }

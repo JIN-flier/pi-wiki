@@ -45,7 +45,8 @@ import { writeJsonAtomic } from "../adapters/atomic-json.ts";
 import { WikiError } from "../domain/errors.ts";
 import { existsSync } from "node:fs";
 import { isInitialisedVault } from "../domain/vault-layout.ts";
-import { NON_BLOCKING_ENTRIES, isDerivedVaultPath } from "./init-service.ts";
+
+const NON_BLOCKING_ENTRIES = new Set([".git", ".pi", ".agent"]);
 
 export type InitSource = "pi" | "mcp" | "cli";
 
@@ -200,7 +201,7 @@ async function copyTemplateTracked(templateRoot: string, target: string): Promis
 async function copyTemplateContents(source: string, destination: string, prefix: string): Promise<void> {
   for (const entry of (await readdir(source, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (isDerivedVaultPath(rel)) continue;
+    if (prefix === ".wiki" && entry.name !== "config.yaml") continue;
     if (entry.isSymbolicLink()) {
       throw new WikiError("CONFLICT", `template must not contain symbolic links: ${join(source, entry.name)}`);
     }
@@ -253,7 +254,7 @@ async function classifyTarget(canonicalTarget: string, templateRoot: string): Pr
     }
     return { kind: "vault", existed: true, blocking: [] };
   }
-  const blocking = entries.filter((entry) => !NON_BLOCKING_ENTRIES.includes(entry));
+  const blocking = entries.filter((entry) => !NON_BLOCKING_ENTRIES.has(entry));
   if (blocking.length === 0) return { kind: "empty", existed: true, blocking: [] };
   return { kind: "occupied", existed: true, blocking };
 }
@@ -437,7 +438,8 @@ async function recoverPending(home: string, registryStore: RegistryStore | undef
   let files: string[] = [];
   try {
     files = await readdir(journalDir(home));
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return;
   }
   for (const name of files.sort()) {
@@ -446,10 +448,13 @@ async function recoverPending(home: string, registryStore: RegistryStore | undef
     let journal: InitJournal;
     try {
       journal = JSON.parse(await readFile(file, "utf8")) as InitJournal;
-    } catch {
-      continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new WikiError("CONFLICT", `Cannot read init journal ${file}: ${String(error)}`, { cause: error });
     }
-    if (journal?.version !== 1 || typeof journal.vault_root !== "string") continue;
+    if (journal?.version !== 1 || typeof journal.vault_root !== "string" || typeof journal.global_config !== "string") {
+      throw new WikiError("CONFLICT", `Invalid init journal: ${file}`);
+    }
     const keys = [journal.global_config, journal.vault_root];
     if (journal.project_config) keys.push(journal.project_config);
     await withLocks(keys, async () => {
@@ -459,6 +464,7 @@ async function recoverPending(home: string, registryStore: RegistryStore | undef
 }
 
 export interface InitDeps {
+  templateRoot?: string;
   home?: string;
   registryStore?: RegistryStore;
 }
@@ -520,10 +526,8 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const canonicalTarget = await canonicalizePath(resolvedTarget);
-  const templateRoot = await canonicalizePath(TEMPLATE_ROOT);
+  const templateRoot = await canonicalizePath(deps.templateRoot ?? TEMPLATE_ROOT);
 
-  // Legacy environment detection is in Core; init itself validates configs
-  // strictly from disk before any write.
   await assertSafeConfigFilePath(registryPath, home);
   if (projectFile && projectRoot) await assertSafeConfigFilePath(projectFile, projectRoot);
 

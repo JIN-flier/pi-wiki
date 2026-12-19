@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { writeJsonAtomic } from "../atomic-json.ts";
 import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
-import { isSafeRelativePath } from "../../domain/identity.ts";
+import { documentKind, isSafeRelativePath } from "../../domain/identity.ts";
 import type {
   CandidateInput,
   IngestState,
@@ -37,12 +37,7 @@ const manifestSchema = Type.Object({
 function validChange(change: StagedChange): boolean {
   if (!isSafeRelativePath(change.target) || !change.target.endsWith(".md")) return false;
   if (change.staged_path !== `${CHANGES_DIR}/${change.target}`) return false;
-  switch (change.kind) {
-    case "source": return change.target.startsWith("sources/");
-    case "knowledge": return change.target.startsWith("wiki/");
-    case "map": return change.target.startsWith("maps/");
-    case "index": return change.target === "index.md";
-  }
+  return documentKind(change.target) === change.kind;
 }
 
 interface ChangeManifest {
@@ -72,7 +67,8 @@ export class StagingWorkspace implements IngestWorkspace {
     const runDir = join(stagingRoot, `ingest-${runId}`);
     try {
       await readFile(join(runDir, STATE_FILE), "utf8");
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
     }
     return new StagingWorkspace(runDir, runId);
@@ -85,7 +81,8 @@ export class StagingWorkspace implements IngestWorkspace {
         .filter((entry) => entry.isDirectory() && entry.name.startsWith("ingest-"))
         .map((entry) => entry.name.slice("ingest-".length))
         .sort();
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return [];
     }
   }
@@ -107,7 +104,8 @@ export class StagingWorkspace implements IngestWorkspace {
     try {
       const absolute = assertConfinedAbsoluteSync(this.runDir, join(this.runDir, stagedPath));
       return await readFile(absolute, "utf8");
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
     }
   }

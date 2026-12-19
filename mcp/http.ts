@@ -129,7 +129,6 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
   const { core, port } = options;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const handler = createMcpHandler(() => createMcpServer(core), {
-    legacy: "stateless",
     maxRequestBodySize: maxBodyBytes,
     onerror: () => {
       // Never log request bodies or sensitive headers.

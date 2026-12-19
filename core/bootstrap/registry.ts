@@ -22,7 +22,7 @@ import {
 export const GLOBAL_CONFIG_VERSION = 1;
 export const DEFAULT_SERVER_PORT = 43127;
 
-/** Stable label format, documented in README and checked by migration. */
+/** Stable label format, documented in README. */
 export const VAULT_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 
 export function describeLabelFormat(): string {

@@ -6,9 +6,8 @@ import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { createWikiCore } from "../core/application/core.ts";
-import { initialiseVault } from "../core/application/init-service.ts";
 import { runInit } from "../core/application/vault-init.ts";
-import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
+import { runtimeStateDir } from "../core/bootstrap/paths.ts";
 import { readRegistryDisk } from "../core/bootstrap/registry.ts";
 import { isInitialisedVault } from "../core/domain/vault-layout.ts";
 import { hashTree } from "./helpers/vault.ts";
@@ -396,7 +395,6 @@ test("two CLI processes racing the same label with different paths keep one cons
   assert.deepEqual(statuses, [0, 1], `${one.stderr}\n${two.stderr}`);
   const disk = await readRegistryDisk(join(home, ".pi", "pi-wiki.yaml"), home);
   assert.equal(disk.status, "ok");
-  if (disk.status !== "ok") return;
   const canonical = disk.snapshot.canonical.same!;
   const winner = canonical.endsWith("first") ? "first" : canonical.endsWith("second") ? "second" : null;
   assert.ok(winner, canonical);
@@ -408,9 +406,18 @@ test("two CLI processes racing the same label with different paths keep one cons
   if (projectRead.status === "ok") assert.deepEqual(projectRead.config.managed, ["same"]);
 });
 
-test("init's template copy still uses the shipped template only", async (t) => {
-  const dir = await tempDir(t, "pi-wiki-init-template-");
-  const outcome = await initialiseVault(dir, { templateRoot: TEMPLATE_ROOT });
-  assert.ok(outcome.kind === "initialised" || outcome.kind === "already-initialised");
-  assert.equal(isInitialisedVault(dir), true);
+test("a damaged init journal blocks new writes and is retained", async (t) => {
+  const home = await makeHome(t);
+  const dir = join(runtimeStateDir(home), "init");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "interrupted.json");
+  const target = join(home, "vault");
+  for (const data of ["{", "{}"]) {
+    await writeFile(file, data);
+    await assert.rejects(runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home }), {
+      code: "CONFLICT", message: /interrupted\.json/,
+    });
+    assert.equal(await readFile(file, "utf8"), data);
+    assert.equal(existsSync(target), false);
+  }
 });

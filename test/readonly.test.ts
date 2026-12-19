@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createWikiCore } from "../core/application/core.ts";
-import { createQueryContainer } from "../core/bootstrap/create-query-container.ts";
+import { createReadContainer } from "../core/bootstrap/create-read-container.ts";
 import { knowledgePath, newKnowledgeId, newSourceId, sourceDocPath } from "../core/domain/identity.ts";
 import { readTools } from "../mcp/tools/read.ts";
 import { writeTools } from "../mcp/tools/write.ts";
@@ -104,11 +104,25 @@ for (const surface of ["Pi", "MCP"] as const) {
   });
 }
 
-test("query container exposes a snapshot without file access or writes", async (t) => {
+test("navigation reads never depend on scanning the notes directory", async (t) => {
+  const { root, core } = await setup(t);
+  await rm(join(root, "wiki"), { recursive: true, force: true });
+  await writeFile(join(root, "wiki"), "not a directory");
+  await writeFile(join(root, "maps", "draft.md"), "---\nstatus: draft\n---\nprivate");
+  for (const path of ["maps/missing.md", "maps/draft.md"]) {
+    await assert.rejects(core.read({ vault_label: "test", path }), { code: "NOT_FOUND" });
+  }
+});
+
+test("read container exposes published snapshots without arbitrary file access or writes", async (t) => {
   const base = await tempDir(t, "pi-wiki-read-container-");
   const root = await makeMinimalVault(t, base, "vault");
-  const container = await createQueryContainer({ id: "test", label: "test", root, origin: "managed" });
+  const doc = note("Narwhal");
+  await seedVault(root, [doc], { index: false });
+  const container = await createReadContainer("test", root);
   t.after(() => container.close());
+  const { knowledge } = await container.vault.snapshot();
+  assert.deepEqual(knowledge.map((entry) => entry.id), [doc.id]);
   for (const method of ["read", "publish", "remove", "copyIntoVault"]) {
     assert.equal(method in container.vault, false, method);
   }
@@ -124,7 +138,7 @@ test("Pi and MCP recover BM25 after a missing or unusable index without writing 
   for (const status of ["missing", "unusable", "ready"]) {
     if (status === "unusable") await writeFile(database, "invalid SQLite");
     if (status === "ready") {
-      await import("node:fs/promises").then(({ rm }) => rm(database));
+      await rm(database);
       await seedVault(world.root, []);
     }
     const before = await hashTree(world.root);

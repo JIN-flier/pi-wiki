@@ -27,13 +27,12 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { initialiseVault } from "../../core/application/init-service.ts";
+import { runInit } from "../../core/application/vault-init.ts";
 import { ContextBuilder } from "../../core/application/context-builder.ts";
 import { FederatedQueryService } from "../../core/application/federated-query-service.ts";
 import { FederatedEntityResolver } from "../../core/adapters/markdown/federated-entity-resolver.ts";
 import { createLibraryFusion } from "../../core/adapters/retrieval/library-fusion.ts";
 import type { LibraryFusionName } from "../../core/ports/library-fusion.ts";
-import { TEMPLATE_ROOT } from "../../core/bootstrap/config.ts";
 import { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION, createServices } from "../../core/bootstrap/create-services.ts";
 import { createQueryContainer } from "../../core/bootstrap/create-query-container.ts";
 import type { QueryContainer } from "../../core/bootstrap/create-query-container.ts";
@@ -280,8 +279,7 @@ async function buildVaults(): Promise<LibraryRef[]> {
   let counter = 0;
   for (const vault of plan) {
     const root = join(LAB_ROOT, vault.id);
-    const outcome = await initialiseVault(root, { templateRoot: TEMPLATE_ROOT });
-    if (outcome.kind === "refused") throw new Error(`cannot build ${vault.id}: ${outcome.blocking}`);
+    await runInit({ vault_label: vault.id, vault_path: root, source: "cli" }, { home: LAB_ROOT });
     for (const [title, blurb] of vault.notes) {
       counter += 1;
       const id = benchId(counter);
