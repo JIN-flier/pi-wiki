@@ -70,8 +70,9 @@ directory into the client's skills folder. For ingest, also copy
 
 Lint is read-only. Fix candidates and repeat full staged lint before committing.
 If the input cannot be processed, call `wiki_write_abandon` with a short
-`failure_reason` and request the next run. Each such call on an open run counts
-one failure. Core retries the input in fresh runs until `ingest.max_attempts`
+`failure_reason` and request the next run. Each failed run counts once,
+including when a retry is needed after an interrupted ledger write or cleanup.
+Core retries the input in fresh runs until `ingest.max_attempts`
 and then quarantines that content. Omit the reason for an ordinary cancellation.
 
 ## Tool reference
@@ -101,6 +102,11 @@ For `wiki_write_stage_write`, additional requirements depend on `kind`:
 - `map`: pass `target` for the map candidate.
 - `source`: the run supplies the source ID; if you pass `id`, it must match.
 - `index`: the target is `index.md`.
+
+On the first write of a source or new knowledge note, supply an English
+`slug` if the title cannot produce a Latin-letter file name. Otherwise Core
+derives the slug from the title. Rewriting the same staged note or updating
+an existing knowledge note keeps its established path.
 
 ## Trust and project access
 

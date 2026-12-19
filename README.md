@@ -110,6 +110,11 @@ Every Pi tool requires `vault_label`. Only `/wiki-init` accepts a vault root pat
 | Check or publish | `wiki_lint` checks `scope: staged` with a run ID or `scope: vault` without one. `wiki_commit` repeats the full check before publishing. `wiki_abandon` discards unpublished staging. |
 | Refresh search | `wiki_index` accepts `sync` or `rebuild` on a managed vault. |
 
+For an irreparable input, pass `failure_reason` to `wiki_abandon` to count
+one failed run toward quarantine. Omit it for cancellation. A first source
+or new knowledge note whose title cannot produce a Latin-letter file name
+requires an English `slug` in `wiki_stage_write`.
+
 See the [ingest workflow](skills/wiki-ingest/SKILL.md#order-of-work) for
 classification and staging, or the [MCP tool reference](mcp/README.md#tool-reference)
 for equivalent calls.
