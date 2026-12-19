@@ -5,7 +5,8 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { parse as parseYaml } from "yaml";
 import { VAULT_MARKERS } from "../domain/vault-layout.ts";
-import { isSafeRelativePath } from "../domain/identity.ts";
+import { DEFAULT_FUSED_TOP_K, DEFAULT_RETRIEVER_TOP_K, DEFAULT_RRF_K } from "../domain/retrieval.ts";
+import { isSafeRelativePath, VAULT_DIRS } from "../domain/identity.ts";
 
 const SCHEMA_VERSION = 1;
 const section = { default: {}, additionalProperties: false };
@@ -13,16 +14,17 @@ const fixed = <T extends string>(value: T) => Type.Literal(value, { default: val
 const count = (value: number) => Type.Integer({ minimum: 1, default: value });
 const retriever = {
   enabled: Type.Boolean({ default: true }),
-  top_k: count(20),
+  top_k: count(DEFAULT_RETRIEVER_TOP_K),
 };
-const retrieverEntry = Type.Object(retriever);
+const retrieverEntry = Type.Object(retriever, section);
+const disabledRetriever = Type.Object({ enabled: Type.Literal(false), top_k: retriever.top_k });
 const configSchema = Type.Object({
   vault: Type.Object({ root: fixed(".") }, section),
   paths: Type.Object({
-    inbox: fixed("inbox"),
-    sources: fixed("sources"),
-    wiki: fixed("wiki"),
-    maps: fixed("maps"),
+    inbox: fixed(VAULT_DIRS.inbox),
+    sources: fixed(VAULT_DIRS.source),
+    wiki: fixed(VAULT_DIRS.knowledge),
+    maps: fixed(VAULT_DIRS.map),
     staging: Type.String({ default: ".wiki/staging" }),
     transactions: Type.String({ default: ".wiki/transactions" }),
   }, section),
@@ -33,19 +35,19 @@ const configSchema = Type.Object({
   retrieval: Type.Object({
     retrievers: Type.Object({
       bm25: Type.Object({ ...retriever, provider: fixed("qmd") }, section),
-      wiki: Type.Object(retriever, section),
+      wiki: retrieverEntry,
       vector: Type.Object({
         mode: Type.Union([Type.Literal("off"), Type.Literal("local"), Type.Literal("remote")], { default: "off" }),
         profile: Type.String({ default: "default", pattern: "^[A-Za-z0-9_-]+$" }),
         top_k: Type.Integer({ minimum: 1, maximum: 100, default: 3 }),
         timeout_ms: Type.Integer({ minimum: 1, maximum: 2147483647, default: 30000 }),
       }, section),
-    }, { default: {}, additionalProperties: retrieverEntry }),
+    }, { default: {}, additionalProperties: disabledRetriever }),
     fusion: Type.Object({
       strategy: fixed("rrf"),
-      rrf_k: Type.Number({ minimum: 0, default: 60 }),
+      rrf_k: Type.Number({ minimum: 0, default: DEFAULT_RRF_K }),
     }, section),
-    fused_top_k: count(10),
+    fused_top_k: count(DEFAULT_FUSED_TOP_K),
   }, section),
   ingest: Type.Object({
     max_lint_retries: Type.Integer({ minimum: 0, default: 3 }),

@@ -54,5 +54,4 @@ Rules:
 - Group notes under headings rather than one flat list.
 - Update an existing map when the note fits it. Create a map only when at least
   three published notes share a topic that no map covers.
-- A map is optional. A note without a map is fine; a note without `source_refs`
-  is not.
+- a note without `source_refs` is not fine.

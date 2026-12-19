@@ -4,8 +4,9 @@
  */
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ServiceCache } from "../core/bootstrap/create-services.ts";
+import type { WikiCore } from "../core/application/core.ts";
 import type { LintReport } from "../core/application/lint-service.ts";
+import { projectContextFrom } from "../commands/context.ts";
 
 export function formatLintReport(report: LintReport): string {
   const lines: string[] = [
@@ -25,30 +26,33 @@ export function formatLintReport(report: LintReport): string {
   return lines.join("\n");
 }
 
-export function registerLintTool(pi: ExtensionAPI, cache: ServiceCache): void {
+export function registerLintTool(pi: ExtensionAPI, core: WikiCore): void {
   pi.registerTool({
     name: "wiki_lint",
     label: "Wiki Lint",
     description:
-      "Run deterministic checks over the staged ingest candidates (`scope: staged`) or the whole published vault (`scope: vault`). Returns structured errors with file, field and suggestion. Never modifies files.",
+      "Run deterministic checks over the staged ingest candidates (`scope: staged`, requires vault_label and run_id) or the whole published vault (`scope: vault`, requires vault_label). Returns structured errors with file, field and suggestion. Never modifies files.",
     promptSnippet: "wiki_lint checks staged ingest candidates or the published vault",
     promptGuidelines: [
-      "Use wiki_lint with scope staged after writing candidates and before wiki_commit.",
+      "Use wiki_lint with scope staged after writing candidates and before wiki_commit; carry vault_label and run_id.",
       "Use wiki_lint with scope vault after a commit only to confirm the published vault is consistent.",
     ],
     parameters: Type.Object({
-      scope: Type.Optional(Type.String({ description: "staged or vault", default: "staged" })),
-      run_id: Type.Optional(Type.String({ description: "Ingest run id; defaults to the active run" })),
+      vault_label: Type.String({ description: "Registered vault label, e.g. review-notes" }),
+      scope: Type.Optional(Type.Union([Type.Literal("staged"), Type.Literal("vault")], { default: "staged" })),
+      run_id: Type.Optional(Type.String({ description: "Ingest run id; required when scope is staged" })),
       target: Type.Optional(
         Type.Array(Type.String(), { description: "Limit checks to these target paths" }),
       ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const report =
-        params.scope === "vault"
-          ? await services.lintService.lint({ scope: "vault" })
-          : await services.ingestService.lint(params.run_id, params.target);
+      const report = await core.lint({
+        vault_label: params.vault_label,
+        scope: params.scope ?? "staged",
+        ...(params.run_id !== undefined ? { run_id: params.run_id } : {}),
+        ...(params.target !== undefined ? { target: params.target } : {}),
+        project: projectContextFrom(ctx),
+      });
       return {
         content: [{ type: "text", text: formatLintReport(report) }],
         details: { report },

@@ -27,13 +27,12 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { initialiseVault } from "../../core/application/init-service.ts";
+import { runInit } from "../../core/application/vault-init.ts";
 import { ContextBuilder } from "../../core/application/context-builder.ts";
 import { FederatedQueryService } from "../../core/application/federated-query-service.ts";
 import { FederatedEntityResolver } from "../../core/adapters/markdown/federated-entity-resolver.ts";
 import { createLibraryFusion } from "../../core/adapters/retrieval/library-fusion.ts";
 import type { LibraryFusionName } from "../../core/ports/library-fusion.ts";
-import { TEMPLATE_ROOT } from "../../core/bootstrap/config.ts";
 import { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION, createServices } from "../../core/bootstrap/create-services.ts";
 import { createQueryContainer } from "../../core/bootstrap/create-query-container.ts";
 import type { QueryContainer } from "../../core/bootstrap/create-query-container.ts";
@@ -280,8 +279,7 @@ async function buildVaults(): Promise<LibraryRef[]> {
   let counter = 0;
   for (const vault of plan) {
     const root = join(LAB_ROOT, vault.id);
-    const outcome = await initialiseVault(root, { templateRoot: TEMPLATE_ROOT });
-    if (outcome.kind === "refused") throw new Error(`cannot build ${vault.id}: ${outcome.blocking}`);
+    await runInit({ vault_label: vault.id, vault_path: root, source: "cli" }, { home: LAB_ROOT });
     for (const [title, blurb] of vault.notes) {
       counter += 1;
       const id = benchId(counter);
@@ -290,7 +288,7 @@ async function buildVaults(): Promise<LibraryRef[]> {
       await writeFile(path, noteMarkdown(id, title, blurb), "utf8");
     }
     // Seeding goes through the vault's own container, which is what rebuilds it.
-    const services = await createServices({ root, cwd: root });
+    const services = await createServices({ root });
     await services.indexService.rebuild();
     services.close();
     refs.push({ id: vault.id, label: vault.id, root, origin: "linked" });
@@ -393,7 +391,7 @@ function shares(hits: RetrievalHit[], libraryIds: string[]): Array<{ library: st
 }
 
 async function measureSnapshot(root: string): Promise<number> {
-  const services = await createServices({ root, cwd: root });
+  const services = await createServices({ root });
   try {
     const samples: number[] = [];
     for (let run = 0; run < REPETITIONS; run += 1) {
@@ -435,7 +433,7 @@ async function indexLag(big: QueryContainer): Promise<LagReport> {
   const beforeRebuild = await findById(big, id);
   const dbAfter = (await stat(db)).mtimeMs;
 
-  const services = await createServices({ root, cwd: root });
+  const services = await createServices({ root });
   await services.indexService.rebuild();
   services.close();
   const afterRebuild = await findById(big, id);

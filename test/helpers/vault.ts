@@ -19,7 +19,7 @@ export async function makeVault(): Promise<TestVault> {
   // schema version 1 is the default, so the rest of the config stays implied.
   await mkdir(join(root, ".wiki"), { recursive: true });
   await writeFile(join(root, ".wiki", "config.yaml"), "schema:\n  version: 1\n", "utf8");
-  const services = await createServices({ root, cwd: root });
+  const services = await createServices({ root });
   return {
     root,
     services,
@@ -54,7 +54,7 @@ export async function seedVault(
     await writeFile(target, document.content, "utf8");
   }
   if (options.index === false) return;
-  const services = await createServices({ root, cwd: root });
+  const services = await createServices({ root });
   try {
     await services.indexService.rebuild();
   } finally {

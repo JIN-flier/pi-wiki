@@ -7,6 +7,10 @@
  * another, so identity is only unique once the library is part of the key.
  */
 
+export const DEFAULT_RETRIEVER_TOP_K = 20;
+export const DEFAULT_FUSED_TOP_K = 10;
+export const DEFAULT_RRF_K = 60;
+
 export type RetrievalEntityType = "knowledge" | "source";
 
 export interface RetrievalOptions {

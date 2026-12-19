@@ -6,15 +6,15 @@
  * the next run instead of guessed at.
  */
 
-/** Old journals lack the byte digests. Null means the target did not exist. */
 export interface JournalFile {
-  before_sha256?: string | null;
+  /** Null means the target did not exist. */
+  before_sha256: string | null;
   backup_path?: string;
   applied?: boolean;
 }
 
 export interface JournalStep extends JournalFile {
-  sha256?: string;
+  sha256: string;
   target: string;
   /** Absolute path of the candidate that becomes `target`. */
   staged_path: string;

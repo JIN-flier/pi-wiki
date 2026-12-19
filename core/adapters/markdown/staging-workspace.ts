@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { writeJsonAtomic } from "../atomic-json.ts";
-import { isSafeRelativePath } from "../../domain/identity.ts";
+import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
+import { documentKind, isSafeRelativePath } from "../../domain/identity.ts";
 import type {
   CandidateInput,
   IngestState,
@@ -36,12 +37,7 @@ const manifestSchema = Type.Object({
 function validChange(change: StagedChange): boolean {
   if (!isSafeRelativePath(change.target) || !change.target.endsWith(".md")) return false;
   if (change.staged_path !== `${CHANGES_DIR}/${change.target}`) return false;
-  switch (change.kind) {
-    case "source": return change.target.startsWith("sources/");
-    case "knowledge": return change.target.startsWith("wiki/");
-    case "map": return change.target.startsWith("maps/");
-    case "index": return change.target === "index.md";
-  }
+  return documentKind(change.target) === change.kind;
 }
 
 interface ChangeManifest {
@@ -71,7 +67,8 @@ export class StagingWorkspace implements IngestWorkspace {
     const runDir = join(stagingRoot, `ingest-${runId}`);
     try {
       await readFile(join(runDir, STATE_FILE), "utf8");
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
     }
     return new StagingWorkspace(runDir, runId);
@@ -84,7 +81,8 @@ export class StagingWorkspace implements IngestWorkspace {
         .filter((entry) => entry.isDirectory() && entry.name.startsWith("ingest-"))
         .map((entry) => entry.name.slice("ingest-".length))
         .sort();
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return [];
     }
   }
@@ -104,8 +102,10 @@ export class StagingWorkspace implements IngestWorkspace {
   async readCandidate(stagedPath: string): Promise<string | null> {
     if (!isSafeRelativePath(stagedPath)) return null;
     try {
-      return await readFile(join(this.runDir, stagedPath), "utf8");
-    } catch {
+      const absolute = assertConfinedAbsoluteSync(this.runDir, join(this.runDir, stagedPath));
+      return await readFile(absolute, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
     }
   }
@@ -125,8 +125,9 @@ export class StagingWorkspace implements IngestWorkspace {
     if (input.id) change.id = input.id;
     if (!validChange(change)) throw new Error(`unsafe staging target: ${input.target}`);
     const existing = await this.readManifest();
-    const absolute = join(this.runDir, change.staged_path);
+    const absolute = assertConfinedAbsoluteSync(this.runDir, join(this.runDir, change.staged_path));
     await mkdir(dirname(absolute), { recursive: true });
+    assertConfinedAbsoluteSync(this.runDir, absolute);
     await writeFile(absolute, input.content, "utf8");
 
     const previous = existing.changes.find((entry) => entry.target === input.target);

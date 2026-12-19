@@ -7,7 +7,7 @@
  * job, and fusing several libraries is the federated service's job, so this
  * class only ever knows about one vault's retrievers.
  */
-import type { RetrievalHit } from "../domain/retrieval.ts";
+import { DEFAULT_FUSED_TOP_K, type RetrievalHit } from "../domain/retrieval.ts";
 import type { FusionStrategy } from "../ports/fusion-strategy.ts";
 import type { Retriever } from "../ports/retriever.ts";
 
@@ -74,7 +74,7 @@ export class RetrievalService {
     if (resultSets.length === 0) return { status: "failed", hits: [], failures };
 
     const hits = this.fusion.fuse(resultSets, {
-      topK: options.topK ?? this.options.fusedTopK ?? 10,
+      topK: options.topK ?? this.options.fusedTopK ?? DEFAULT_FUSED_TOP_K,
     });
     return { status: failures.length > 0 ? "degraded" : "ok", hits, failures };
   }

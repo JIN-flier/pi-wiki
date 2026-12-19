@@ -1,185 +1,208 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { ServiceCache } from "../core/bootstrap/create-services.ts";
+import { createWikiCore } from "../core/application/core.ts";
+import { createReadContainer } from "../core/bootstrap/create-read-container.ts";
 import { knowledgePath, newKnowledgeId, newSourceId, sourceDocPath } from "../core/domain/identity.ts";
-import { readCapability } from "../mcp/capabilities/read.ts";
-import { writeCapability } from "../mcp/capabilities/write.ts";
-import { ReadSide } from "../mcp/federation.ts";
+import { readTools } from "../mcp/tools/read.ts";
+import { writeTools } from "../mcp/tools/write.ts";
 import { registerLintTool } from "../tools/wiki-lint.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
 import { fakePi, toolContext } from "./helpers/pi.ts";
 import { hashTree, knowledgeMarkdown, seedVault, sourceMarkdown } from "./helpers/vault.ts";
-
-async function vault(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), "pi-wiki-read-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, ".wiki"));
-  await mkdir(join(root, "wiki"));
-  await writeFile(join(root, ".wiki/config.yaml"), "schema:\n  version: 1\n");
-  return root;
-}
-
-function piTools(t: TestContext, cwd: string) {
-  const { pi, tools } = fakePi();
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
-  registerStagingTools(pi as never, cache);
-  registerLintTool(pi as never, cache);
-  return (name: string, args: Record<string, unknown>) =>
-    tools.get(name)!.execute("test", args, undefined, undefined, toolContext(cwd));
-}
+import { makeHome, makeMinimalVault, tempDir, writeProjectConfig, writeRegistry } from "./helpers/core.ts";
 
 function note(title: string) {
   const id = newKnowledgeId();
   return {
     id,
-    path: knowledgePath("concept", id),
+    path: knowledgePath("concept", id, title.toLowerCase()),
     content: knowledgeMarkdown({ id, title, type: "concept", sourceRefs: [] }),
   };
 }
 
-async function link(root: string, linked: string) {
-  await mkdir(join(root, ".pi"));
-  await writeFile(join(root, ".pi/pi-wiki.json"), JSON.stringify({ libraries: [{ path: linked, label: "other" }] }));
+async function setup(t: TestContext, vaults: Record<string, string> = {}) {
+  const home = await makeHome(t);
+  const base = await tempDir(t, "pi-wiki-read-");
+  const root = await makeMinimalVault(t, base, "vault");
+  const entries = Object.keys(vaults).length > 0 ? vaults : {};
+  await writeRegistry(home, { test: root, ...entries });
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  await writeProjectConfig(project, { managed: ["test"], linked: Object.keys(vaults) });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  return { home, base, root, project, core };
 }
 
-for (const surface of ["Pi", "MCP"]) {
-  test(`${surface} only reads published sources and knowledge matching both selectors`, async (t) => {
-    const root = await vault(t);
+function piTools(core: ReturnType<typeof createWikiCore>) {
+  const { pi, tools } = fakePi();
+  registerStagingTools(pi as never, core);
+  registerLintTool(pi as never, core);
+  return (name: string, args: Record<string, unknown>, project: string) =>
+    tools.get(name)!.execute("test", args, undefined, undefined, toolContext(project));
+}
+
+for (const surface of ["Pi", "MCP"] as const) {
+  test(`${surface} reads published notes and navigation without exposing private files`, async (t) => {
+    const world = await setup(t);
     const first = note("Narwhal");
     const draft = note("Unpublished");
     const source = newSourceId();
-    const path = sourceDocPath(source);
-    await seedVault(root, [
+    const path = sourceDocPath(source, "fixture document");
+    const index = "# Topics\n\n- [[maps/EEG]]\n";
+    const map = `# EEG\n\n- [[${first.id}]]\n`;
+    await seedVault(world.root, [
       first,
+      { path: "index.md", content: index },
+      { path: "maps/EEG.md", content: map },
+      { path: "maps/AI.md", content: "# AI\n" },
+      { path: "maps/private.txt", content: "not a map" },
+      { path: "maps/draft.md", content: "---\nstatus: draft\n---\n# Draft\n" },
       { path: draft.path, content: draft.content.replace("status: published", "status: draft") },
       { path, content: sourceMarkdown({ id: source, originalFile: "paper.md", sha256: "a".repeat(64) }) },
       { path: "inbox/unprocessed.md", content: first.content },
     ], { index: false });
-
-    const api = readCapability(root);
-    t.after(() => api.close());
-    const pi = piTools(t, root);
-    const get = api.tools.find((tool) => tool.name === "wiki_read_get")!;
-    const read = async (args: Record<string, unknown>) => surface === "Pi"
-      ? (await pi("wiki_read", args)).content[0]!.text
-      : (await get.run(args)).text;
-    const before = await hashTree(root);
+    const pi = piTools(world.core);
+    const read = async (args: Record<string, unknown>) => {
+      if (surface === "Pi") {
+        return (await pi("wiki_read", { vault_label: "test", ...args }, world.project)).content[0]!.text;
+      }
+      const tool = readTools(world.core).find((candidate) => candidate.name === "wiki_read_get")!;
+      return (await tool.run({ vault_label: "test", ...args })).text;
+    };
+    const before = await hashTree(world.root);
     assert.match(await read({ path: first.path }), /Narwhal/);
     assert.match(await read({ id: source, path }), /Fixture Document/);
+    assert.equal(await read({ path: "index.md" }), index);
+    assert.equal(await read({ path: "maps/" }), "maps/AI.md\nmaps/EEG.md");
+    assert.equal(await read({ path: "maps/EEG.md" }), map);
+    await assert.rejects(read({ id: first.id, path: "maps/EEG.md" }));
     await assert.rejects(read({ id: first.id, path }));
     await assert.rejects(read({ id: draft.id }));
-    for (const denied of ["inbox/unprocessed.md", ".wiki/config.yaml", "../index.md", draft.path]) {
+    for (const denied of [
+      "inbox/unprocessed.md", ".wiki/config.yaml", "../index.md", draft.path,
+      "maps/../inbox/unprocessed.md", "maps/private.txt", "maps/missing.md", "maps/draft.md",
+    ]) {
       await assert.rejects(read({ path: denied }));
     }
-    assert.deepEqual(await hashTree(root), before);
+    assert.deepEqual(await hashTree(world.root), before);
   });
 
   test(`${surface} vault lint leaves an unindexed vault byte-identical`, async (t) => {
-    const root = await vault(t);
-    const before = await hashTree(root);
+    const world = await setup(t);
+    const before = await hashTree(world.root);
     if (surface === "Pi") {
-      const lint = await piTools(t, root)("wiki_lint", { scope: "vault" });
+      const lint = await piTools(world.core)("wiki_lint", { vault_label: "test", scope: "vault" }, world.project);
       assert.match(lint.content[0]!.text, /PASS/);
     } else {
-      const write = writeCapability(root);
-      t.after(() => write.close());
-      const lint = write.tools.find((tool) => tool.name === "wiki_write_lint")!;
-      assert.match((await lint.run({ scope: "vault" })).text, /PASS/);
+      const lint = writeTools(world.core).find((tool) => tool.name === "wiki_write_lint")!;
+      assert.match((await lint.run({ vault_label: "test", scope: "vault" })).text, /PASS/);
     }
-    assert.deepEqual(await hashTree(root), before);
+    assert.deepEqual(await hashTree(world.root), before);
   });
 }
 
-test("MCP resolves id and path in the same library", async (t) => {
-  const root = await vault(t);
-  const linked = await vault(t);
-  await link(root, linked);
-  const local = note("Local");
-  const other = note("Linked");
-  await seedVault(root, [local]);
-  await seedVault(linked, [{ path: local.path, content: other.content }]);
-  const api = readCapability(root, { allowLinked: true });
-  t.after(() => api.close());
-  const get = api.tools.find((tool) => tool.name === "wiki_read_get")!;
-  assert.match((await get.run({ id: other.id })).text, /Linked/);
-  await assert.rejects(get.run({ id: other.id, path: local.path, library: "local" }));
+test("navigation reads never depend on scanning the notes directory", async (t) => {
+  const { root, core } = await setup(t);
+  await rm(join(root, "wiki"), { recursive: true, force: true });
+  await writeFile(join(root, "wiki"), "not a directory");
+  await writeFile(join(root, "maps", "draft.md"), "---\nstatus: draft\n---\nprivate");
+  for (const path of ["maps/missing.md", "maps/draft.md"]) {
+    await assert.rejects(core.read({ vault_label: "test", path }), { code: "NOT_FOUND" });
+  }
 });
 
-test("query containers expose a snapshot without file access or writes", async (t) => {
-  const root = await vault(t);
-  const side = new ReadSide();
-  t.after(() => side.closeAll());
-  const reader = (await side.open(root)).containers[0]!.vault;
+test("read container exposes published snapshots without arbitrary file access or writes", async (t) => {
+  const base = await tempDir(t, "pi-wiki-read-container-");
+  const root = await makeMinimalVault(t, base, "vault");
+  const doc = note("Narwhal");
+  await seedVault(root, [doc], { index: false });
+  const container = await createReadContainer("test", root);
+  t.after(() => container.close());
+  const { knowledge } = await container.vault.snapshot();
+  assert.deepEqual(knowledge.map((entry) => entry.id), [doc.id]);
   for (const method of ["read", "publish", "remove", "copyIntoVault"]) {
-    assert.equal(method in reader, false, method);
+    assert.equal(method in container.vault, false, method);
   }
 });
 
 test("Pi and MCP recover BM25 after a missing or unusable index without writing during reads", async (t) => {
-  const root = await vault(t);
+  const world = await setup(t);
   const doc = note("Narwhal");
-  await seedVault(root, [doc], { index: false });
-  const side = new ReadSide();
-  const cache = new ServiceCache();
-  t.after(() => { side.closeAll(); cache.closeAll(); });
-  const database = join(root, ".wiki/index.db");
+  await seedVault(world.root, [doc], { index: false });
+  const database = join(world.root, ".wiki/index.db");
+  const pi = piTools(world.core);
+  const mcpSearch = readTools(world.core).find((tool) => tool.name === "wiki_read_search")!;
   for (const status of ["missing", "unusable", "ready"]) {
     if (status === "unusable") await writeFile(database, "invalid SQLite");
     if (status === "ready") {
       await rm(database);
-      await seedVault(root, []);
+      await seedVault(world.root, []);
     }
-    const before = await hashTree(root);
-    const scope = await side.open(root);
-    assert.equal(scope.containers[0]!.indexStatus, status);
-    const pi = await cache.federation({ cwd: root, isProjectTrusted: () => true });
-    for (const service of [scope.query, pi]) {
-      const result = await service.query("Narwhal");
-      assert.equal(result.hits[0]?.id, doc.id);
-      assert.equal(result.hits[0]?.retrievedBy.includes("bm25"), status === "ready");
-    }
-    assert.deepEqual(await hashTree(root), before);
+    const before = await hashTree(world.root);
+    const result = await world.core.search({ vault_label: "test", query: "Narwhal", project: { root: world.project } });
+    assert.equal(result.hits[0]?.id, doc.id);
+    assert.equal(result.hits[0]?.retrievedBy.includes("bm25"), status === "ready");
+    const piResult = await pi("wiki_search", { vault_label: "test", query: "Narwhal" }, world.project);
+    assert.match(piResult.content[0]!.text, /Narwhal/);
+    const mcpResult = await mcpSearch.run({ vault_label: "test", query: "Narwhal" });
+    assert.match(mcpResult.text, /Narwhal/);
+    assert.deepEqual(await hashTree(world.root), before);
   }
 });
 
-test("Pi uses project trust and standalone MCP needs --allow-linked to open linked libraries", async (t) => {
-  const root = await vault(t);
-  const linked = await vault(t);
-  await link(root, linked);
-  await seedVault(linked, [note("Narwhal")]);
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
-  for (const allow of [false, true]) {
-    const pi = await cache.federation({ cwd: root, isProjectTrusted: () => allow });
-    assert.equal((await pi.query("Narwhal")).hits.some((hit) => hit.library === "other"), allow);
+test("MCP does not consult project trust or project files; any registered label is callable", async (t) => {
+  const home = await makeHome(t);
+  const base = await tempDir(t, "pi-wiki-read-trust-");
+  const root = await makeMinimalVault(t, base, "vault");
+  const linkedRoot = await makeMinimalVault(t, base, "linked");
+  const id = newKnowledgeId();
+  await seedVault(linkedRoot, [{
+    path: knowledgePath("concept", id, "linked narwhal"),
+    content: knowledgeMarkdown({ id, title: "Linked Narwhal", type: "concept", sourceRefs: [], body: "Linked only." }),
+  }]);
+  await writeRegistry(home, { test: root, other: linkedRoot });
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  await writeProjectConfig(project, { managed: ["test"], linked: ["other"] });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
 
-    const api = allow ? readCapability(root, { allowLinked: true }) : readCapability(root);
-    t.after(() => api.close());
-    const catalog = JSON.parse(await api.resources[0]!.read());
-    assert.deepEqual(catalog.linked.map((ref: { id: string }) => ref.id), allow ? ["other"] : []);
-  }
+  // Pi local command uses project trust: untrusted skips linked.
+  const { pi, tools } = fakePi();
+  registerStagingTools(pi as never, core);
+  const untrustedCtx = { cwd: project, hasUI: false, isProjectTrusted: () => false };
+  await assert.rejects(
+    tools.get("wiki_read")!.execute("1", { vault_label: "other", id }, undefined, undefined, untrustedCtx),
+    /not trusted/,
+  );
+
+  // MCP has no project identity: the same label answers without project files.
+  const mcp = readTools(core).find((tool) => tool.name === "wiki_read_get")!;
+  assert.match((await mcp.run({ vault_label: "other", id })).text, /Linked Narwhal/);
+  const listing = await core.listLibraries();
+  assert.deepEqual(listing.libraries.map((item) => item.label).sort(), ["other", "test"]);
+  const resource = await import("../mcp/mcp-server.ts").then((module) => module.librariesJson(core));
+  assert.match(resource, /trust_note/);
+  assert.match(resource, /no project-level authorization/i);
 });
 
-test("stale BM25 hits cannot reveal a draft in Pi search or federated context", async (t) => {
-  const root = await vault(t);
+test("stale BM25 hits cannot reveal a draft through Core search", async (t) => {
+  const world = await setup(t);
   const doc = note("Narwhal");
-  await seedVault(root, [doc]);
-  const pi = piTools(t, root);
-  const side = new ReadSide();
-  t.after(() => side.closeAll());
-  const query = (await side.open(root)).query;
-  const search = () => pi("wiki_search", { query: "Narwhal" });
+  await seedVault(world.root, [doc]);
+  const pi = piTools(world.core);
+  const search = () => pi("wiki_search", { vault_label: "test", query: "Narwhal" }, world.project);
   assert.match((await search()).content[0]!.text, /Narwhal/);
-  assert.match((await query.query("Narwhal")).context.text, /Narwhal is a fixture/);
-  await writeFile(join(root, doc.path), doc.content.replace("status: published", "status: draft"));
+  const before = await world.core.search({ vault_label: "test", query: "Narwhal", project: { root: world.project } });
+  assert.match(before.context.text, /Narwhal is a fixture/);
+  await writeFile(join(world.root, doc.path), doc.content.replace("status: published", "status: draft"));
   assert.doesNotMatch(JSON.stringify(await search()), /Narwhal/);
-  const result = await query.query("Narwhal");
+  const result = await world.core.search({ vault_label: "test", query: "Narwhal", project: { root: world.project } });
   assert.deepEqual(result.hits, []);
   assert.doesNotMatch(result.context.text, /Narwhal is a fixture/);
-  await pi("wiki_index", { action: "rebuild" });
+  await pi("wiki_index", { vault_label: "test", action: "rebuild" }, world.project);
   assert.doesNotMatch(JSON.stringify(await search()), /Narwhal/);
 });

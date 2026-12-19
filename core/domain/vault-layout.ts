@@ -10,19 +10,17 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { INDEX_DOC_PATH, VAULT_DIRS } from "./identity.ts";
+
+export const VAULT_SCAN_DIRS = [VAULT_DIRS.source, VAULT_DIRS.knowledge, VAULT_DIRS.map] as const;
 
 /** All of these must exist for a directory to count as an initialised vault. */
 export const VAULT_MARKERS: readonly string[] = [
   ".wiki/config.yaml",
-  "index.md",
-  "inbox",
-  "sources",
-  "wiki",
-  "maps",
+  INDEX_DOC_PATH,
+  VAULT_DIRS.inbox,
+  ...VAULT_SCAN_DIRS,
 ];
-
-/** The directories every read path scans. */
-export const VAULT_SCAN_DIRS: readonly string[] = ["sources", "wiki", "maps"];
 
 /** Init's question: is this a complete vault, so a second init must refuse? */
 export function isInitialisedVault(root: string): boolean {

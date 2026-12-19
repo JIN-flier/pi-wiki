@@ -1,135 +1,149 @@
 # pi-wiki
 
-A Markdown-first personal knowledge base for Pi. Ingest one document at a time,
-extract structured knowledge, publish it through a recoverable commit, and answer
-questions from hybrid retrieval.
+Turn documents into linked Markdown notes, then ask agent questions and follow
+the citations back to your sources. Each **vault** is a folder under your control.
+You can use it as a **pi agent extension** or a **local MCP server**.
 
-Markdown is the only source of truth. The manifest and the SQLite index are
-derived and rebuildable.
+## Usages
 
-## Quick start
+1. Install the extension from your terminal.
 
-```bash
-pi install https://github.com/JIN-flier/pi-wiki.git    # or pi install ./
-```
+   ```sh
+   pi install https://github.com/JIN-flier/pi-wiki.git
+   ```
 
-In Pi, run `/wiki-init` in a new project. Put documents in `inbox/` and run the following commands.
+2. In Pi, run `/wiki-init review-notes knowledge`. This creates `knowledge/`
+   and registers it as a managed vault named `review-notes`. Pi writes
+   both configuration files without a model call.
+3. Save a document about neural relational inference in `knowledge/inbox/`,
+   then run `/wiki-ingest`. Pi processes new files one at a time, checks
+   the notes before publishing and leaves the originals in place.
+4. Ask `/wiki-query "How does neural relational inference work?"`.
+   Pi answers from published notes and sources, naming the vault for
+   each citation.
 
-```bash
-/wiki-ingest                      # ingests every new inbox file, one skill turn each
-/wiki-query "How does neural relational inference work?"
-```
+> If you are using other agents, try [MCP server](mcp/README.md)
 
-For development, run these commands from the package checkout.
+Browse source notes and copies of the originals in `sources/`, extracted
+knowledge in `wiki/`, and navigation pages in `index.md` and `maps/`.
+Search works in BM25 and wiki search. If you want to add embedding models, see
+[retrieval config](RETRIEVAL.md).
 
-```bash
-npm test                          # tests over ingest, lint, recovery, retrieval, naming
-npm run lint:vault -- /path/to/vault  # vault-wide deterministic check, exit 1 on errors
-npm run rebuild:index -- /path/to/vault  # rebuild the SQLite index from Markdown
-node scripts/migrate-filenames.ts /path/to/vault --apply   # rename notes to <prefix>-<slug>-<tail>
-```
+### Pi extension commands
 
-Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
-(`pi --approve`, or `/trust` once). `pi -e ./index.ts` needs neither.
-
-## Commands
-
-| Command | What it does |
+| Pi command | When to use it |
 | --- | --- |
-| `/wiki-init` | Copies the template in place without calling a model. Only `.git/`, `.pi/` and `.agent/` may already exist. It reports other entries and leaves an existing vault untouched. |
-| `/wiki-ingest` | Opens a run for each new inbox file. The skill calls `wiki_ingest_next` until Core reports `done`. |
-| `/wiki-query <question> [--top-k N]` | Fuses search results, builds cited context and asks the agent to answer from it. |
+| `/wiki-init <vault_label> <vault_path>` | Use a new directory, an empty one or a complete existing vault. Relative paths start at the project root. Repeating the same request is safe. |
+| `/wiki-ingest [vault_label]` | Process one managed inbox. Specify the label if the project manages several vaults. |
+| `/wiki-query <question> [--top-k N]` | Combine results across managed and linked vaults. Set `N` to limit results. Pi flags identical IDs with different content as ambiguous. |
 
-## Tools
+### Project access config
 
-| Tool                                  | Purpose                                                                                      |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `wiki_allocate_id`                    | Allocate a knowledge ID. A slug gives a path preview. The first staged write sets the path.  |
-| `wiki_stage_write`                    | Write one candidate into the active staging run                                              |
-| `wiki_stage_read` / `wiki_stage_list` | Read back candidates                                                                         |
-| `wiki_search`                         | Hybrid search over published knowledge, used for merge decisions                             |
-| `wiki_read`                           | Read one published source or knowledge note. If supplied, ID and path must match the same note. |
-| `wiki_lint`                           | Deterministic checks, `scope: staged` or `vault`                                             |
-| `wiki_ingest_next`                    | Open the next new inbox file, or report `done`                                               |
-| `wiki_commit`                         | Re-runs lint, then publishes, updates manifest, syncs index; leaves the inbox file untouched |
-| `wiki_abandon`                        | Discard a run that will not be committed                                                     |
-| `wiki_index`                          | `sync` or `rebuild` the index                                                                |
-
-## Guarantees and how they are enforced
-
-- **Initialisation.** Both `/wiki-init` and `scripts/init-vault.ts` follow the
-  [same directory rules](#commands). For example, a project containing only
-  `.git/` is eligible. Adding `README.md` blocks initialisation. The copy
-  excludes the index, manifest, ledger, staging and transaction data.
-- **Staging.** A full run needs exactly one source matching its assigned ID.
-  Use a targeted lint check while editing individual files. See the
-  [staging examples](skills/wiki-ingest/SKILL.md#staging-examples).
-- **Recovery.** A transaction records file hashes and preserves the first backup
-  of each replaced file. Recovery checks the stored original against the input
-  hash before using it. When rollback cannot safely restore a file, recovery
-  reports the run and keeps its journal and backups for another attempt.
-  After publication, `index_pending` means the Markdown is available and the
-  next recovery will retry indexing. Set `ingest.keep_transactions: true` to
-  retain completed journals and backups for auditing. By default, the service
-  removes them after a successful sync or rollback.
-- **Identity is stable.** Ids are UUIDv7 with `src-` / `kn-` prefixes and never
-  derive from titles. File names combine a slug with the ID suffix.
-- **Search index.** The index can lag behind changes to Markdown. Run
-  `npm run rebuild:index -- /path/to/vault` to refresh it. Search checks
-  indexed hits against published notes before returning them.
-- **Deterministic gate.** `wiki_lint` runs no model, writes nothing, and reports
-  `code`, `file`, `field`, `message`, `suggestion`. Commit refuses on any error.
-- **Bounded retrieval.** The wiki retriever caps depth and node count; RRF merges
-  ranks from BM25, Wiki and optional [multilingual vectors](RETRIEVAL.md).
-
-## Configuration
-
-[`.wiki/config.yaml`](template/.wiki/config.yaml) configures retrievers,
-fusion, ingest limits and storage. Missing settings use the defaults in
-`core/bootstrap/config.ts`. A malformed file or unsupported schema version
-blocks writes. Federated reads report and skip the affected vault.
-
-Keep `vault.root` at `.` and the content directories at `inbox`, `sources`,
-`wiki` and `maps`. You can move `paths.staging`, `paths.transactions` and
-`index.database` within the vault. Use separate relative paths outside the
-content directories and avoid dot segments.
-The caller's `top_k` or `--top-k` overrides `retrieval.fused_top_k`.
-
-### Answering from other vaults
-
-`.pi/pi-wiki.json` lists libraries the project may search. Only their owners
-can publish content or maintain their indexes.
+To search an existing `shared` vault without maintaining it, add its label
+to `linked-vaults` in `<project>/.pi/pi-wiki.json`. This file stores labels
+only. A vault's location grants no access.
 
 ```json
-{ "libraries": [{ "path": "../notes", "label": "notes" }] }
+{
+  "managed-vaults": ["<vault_label1>"],
+  "linked-vaults": ["<vault-label2>"]
+}
 ```
 
-- `path` is absolute, or relative to the config file's own directory.
-- `label` is the citation name and the library id inside a prompt
-  (`[[notes:kn-...]]`); it defaults to the folder name.
-- The project's own vault is included whenever it exists. With one library the
-  prompt keeps the plain `[[kn-...]]` form.
-- Search may change the QMD database and its SQLite journals or caches.
-  Search cannot create or rebuild an index, publish notes, or edit vault state
-  outside that database. Missing or incompatible indexes fall back to Wiki.
-  See [migration and model configuration](RETRIEVAL.md).
-- A missing path, a directory that is not a vault, an incompatible schema, a
-  duplicate label and an untrusted project are each reported and skipped; the
-  rest of the answer stands.
-- Pi reads linked libraries only for trusted projects. The standalone
-  [MCP read server](mcp/README.md) defaults to the local vault. Start it with
-  `--allow-linked` to allow the libraries listed by the project.
-- `/wiki-query` fuses every authorised library. `/wiki-ingest`, `/wiki-init` and the
-  `wiki_search` tool stay on the project's own vault.
+- **Managed** vaults allow reading, ingest and maintenance.
+- **Linked** vaults allow search, reads and lint of published content only.
+  Inbox files, drafts, staging and transactions stay private. Pi skips
+  linked vaults in untrusted projects.
+
+Both lists preserve order and may be empty. Each label must be registered
+and may appear only once across both lists. [MCP clients enforce project access themselves](mcp/README.md#trust-and-project-access).
+
+### Global registry config
+
+`~/.pi/pi-wiki.yaml` maps stable labels to paths. 
+
+```yaml
+version: 1
+server:
+  port: 43127 # MCP port
+vaults:
+  review-notes: # vault label
+    path: ~/work/review/knowledge # vault path
+  shared:
+    path: ~/knowledge/shared
+```
+
+- `version` must be the integer `1`. An empty `vaults: {}` is valid.
+  `server` is optional. Its port defaults to `43127` and accepts integers
+  from 1 to 65535. Restart MCP after changing the port.
+- Labels use 1–64 lowercase ASCII letters, digits, dots, underscores or
+  hyphens. Start and end with a letter or digit.
+- Paths may be absolute, start with `~/` or resolve relative to the YAML
+  file's directory. Environment variables are not expanded. Real vault
+  roots must be distinct and cannot nest.
+
+Both configuration files reject duplicate keys, unknown fields, invalid
+labels and wrong types. See [configuration reloads](ARCHITECTURE.md#configuration-and-caches)
+for how Core handles edits while running.
+
+### Vault config 
+
+Each vault's [`.wiki/config.yaml`](template/.wiki/config.yaml) controls
+retrieval, rank fusion, ingest limits, schema and storage. Omitted settings
+use [the defaults](core/bootstrap/config.ts). Keep `vault.root` at `.` and
+the content directories at `inbox`, `sources`, `wiki` and `maps`. You can move
+`paths.staging`, `paths.transactions` and `index.db` within the vault.
+
+Malformed settings or an unsupported schema version block writes. A query
+across vaults reports and skips the affected vault so the others can answer.
+
+## Pi tools
+
+Every Pi tool requires `vault_label`. Only `/wiki-init` accepts a vault root path.
+
+| Task | Tools |
+| --- | --- |
+| Search one vault | `wiki_search` returns published notes and sources. `wiki_read` opens a result by ID or path. For navigation use only `path` with the label, e.g. `index.md`, `maps/` (list) or `maps/<name>.md`. |
+| Start a run | `wiki_ingest_next` claims one new file or reports `done`. Save `vault_label` and `run_id` for every operation on that run. |
+| Prepare notes | `wiki_allocate_id` reserves a new knowledge ID. `wiki_stage_write` stages one file. Inspect candidates with `wiki_stage_list` and `wiki_stage_read`. |
+| Check or publish | `wiki_lint` checks `scope: staged` with a run ID or `scope: vault` without one. `wiki_commit` repeats the full check before publishing. `wiki_abandon` discards unpublished staging. |
+| Refresh search | `wiki_index` accepts `sync` or `rebuild` on a managed vault. |
+
+See the [ingest workflow](skills/wiki-ingest/SKILL.md#order-of-work) for
+classification and staging, or the [MCP tool reference](mcp/README.md#tool-reference)
+for equivalent calls.
+
+## Local maintenance
+
+Use Node 24 and run `npm ci` from the package checkout. Set `--project`
+to the directory containing the project's `.pi/` folder. Omit it when
+the checkout itself is the project.
+
+```sh
+node scripts/init-vault.ts review-notes knowledge --project ~/work/review
+npm run lint:vault -- review-notes --project ~/work/review
+npm run rebuild:index -- review-notes --project ~/work/review
+```
+
+Lint exits with status 1 on vault or configuration errors. Rebuild refreshes
+the SQLite search index from Markdown. See [Architecture](ARCHITECTURE.md)
+for recovery, concurrency and tests.
+
+To install from a checkout, use `pi install ./`. The package declares
+`./index.ts` as its extension entry in `package.json`; no project-local
+`.pi/extensions/pi-wiki.ts` file is required. Alternatively, load the extension
+directly with `pi -e ./index.ts`.
 
 ## Acknowledgments
 
-- [Pi / pi-mono](https://github.com/badlogic/pi-mono) (Mario Zechner, badlogic) — the coding agent harness,
-  Extension API and example extensions this package plugs into.
-- [Andrej Karpathy, "LLM Wiki"](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) — the raw/ → wiki/ → schema pattern and the
-  index.md workflow that inspired this design.
+- [Pi / pi-mono](https://github.com/badlogic/pi-mono) by Mario Zechner
+  (badlogic) provides the agent harness, Extension API and examples.
+- [Andrej Karpathy's LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)
+  inspired the `raw/` → `wiki/` → schema pattern and `index.md` workflow.
 - [nvk/llm-wiki](https://github.com/nvk/llm-wiki.git)
+- [qmd](https://github.com/tobi/qmd.git) provide embedding and BM25 alghrithom.
+- [MCP](https://github.com/modelcontextprotocol) provide MCP protocol
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { loadConfig } from "../core/bootstrap/config.ts";
 import { createServices } from "../core/bootstrap/create-services.ts";
-import { resolveLibraries } from "../core/bootstrap/libraries.ts";
+import { createWikiCore } from "../core/application/core.ts";
+import { makeHome, writeProjectConfig, writeRegistry } from "./helpers/core.ts";
 
 async function scratch(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "pi-wiki-config-"));
@@ -29,6 +30,7 @@ test("invalid configuration stops writes before creating the index", async (t) =
     ["ingest: [", /YAML/],
     ["[]", /config must be object/],
     ["ingest: null", /ingest must be object/],
+    ["retrieval: { retrievers: { unknown: { enabled: true } } }", /unknown.enabled/],
     ["retrieval: { retrievers: [] }", /retrieval.retrievers must be object/],
     ["ingest: { max_attempts: false }", /ingest.max_attempts.*integer/],
     ["retrieval: { retrievers: { wiki: { enabled: 1 } } }", /wiki.enabled.*boolean/],
@@ -75,7 +77,7 @@ test("partial configs can relocate staging, transactions and the index", async (
   assert.equal(services.config.retrieval.retrievers.bm25?.top_k, 20);
 });
 
-test("federation skips broken local and linked configs and keeps healthy libraries", async (t) => {
+test("federation skips broken vault configs and keeps healthy libraries", async (t) => {
   const root = await scratch(t);
   const bad = await scratch(t);
   const good = await scratch(t);
@@ -83,14 +85,16 @@ test("federation skips broken local and linked configs and keeps healthy librari
   await writeFile(join(root, ".wiki/config.yaml"), "ingest: [");
   await writeFile(join(bad, ".wiki/config.yaml"), "schema: { version: nope }");
   await writeFile(join(good, ".wiki/config.yaml"), "schema: { version: 1 }");
-  await mkdir(join(root, ".pi"));
-  await writeFile(join(root, ".pi/pi-wiki.json"), JSON.stringify({ libraries: [{ path: bad }, { path: good }] }));
-  const set = await resolveLibraries(root, { configDirName: ".pi", trusted: true });
-  assert.equal(set.local, null);
-  assert.deepEqual(set.linked.map((library) => library.root), [good]);
-  assert.deepEqual(set.issues.map(({ code, root }) => [code, root]), [
-    ["CONFIG_INVALID", root],
-    ["CONFIG_INVALID", bad],
-  ]);
-  for (const issue of set.issues) assert.ok(issue.message.includes(join(issue.root, ".wiki/config.yaml")));
+  const home = await makeHome(t);
+  await writeRegistry(home, { local: root, bad, good });
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  await writeProjectConfig(project, { managed: ["local"], linked: ["bad", "good"] });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  const result = await core.search({ query: "anything", project: { root: project } });
+  assert.deepEqual(result.labels, ["local", "bad", "good"]);
+  assert.equal(result.issues.length, 2);
+  assert.deepEqual(result.issues.map((issue) => issue.code), ["CONFIG_INVALID", "CONFIG_INVALID"]);
+  for (const issue of result.issues) assert.match(issue.message, /\.wiki\/config\.yaml/);
 });

@@ -74,7 +74,7 @@ export function inspectIndex(dbPath: string, root: string): IndexInspection {
       db.close();
     }
   } catch (error) {
-    return { status: "unusable", message: `${dbPath}: ${String(error)}. Rebuild the index in its owning vault.` };
+    return { status: "unusable", message: `${dbPath}: ${String(error)}` };
   }
 }
 

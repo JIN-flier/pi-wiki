@@ -17,7 +17,7 @@ export type QueueVerdict =
 export type InboxFile = { path: string } & ({ sha256: string } | { error: string });
 
 export interface IngestPlan {
-  /** The file the next run works on: the first `ingest` or `stale-run` verdict. */
+  /** The file the next run works on: the first unclaimed `ingest` verdict. */
   next?: { path: string; sha256: string; remaining: number };
   /** One verdict per inbox file, in input order. */
   verdicts: QueueVerdict[];
@@ -75,9 +75,9 @@ export function planIngest(input: PlanIngestInput): IngestPlan {
     verdicts.push({ kind: "ingest", path: file.path, sha256: file.sha256 });
   }
 
-  const runnable = verdicts.filter(
-    (verdict) => verdict.kind === "ingest" || verdict.kind === "stale-run",
-  );
+  // An open run already owns its file: another client must never discard its
+  // staging. Only files no run has claimed are offered to a new caller.
+  const runnable = verdicts.filter((verdict) => verdict.kind === "ingest");
   const plan: IngestPlan = {
     verdicts,
     pending: verdicts.filter((verdict) => verdict.kind === "ingest").length,

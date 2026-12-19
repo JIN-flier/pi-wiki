@@ -8,7 +8,8 @@
 import { constants } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
+import { VAULT_SCAN_DIRS } from "../../domain/vault-layout.ts";
+import { INDEX_DOC_PATH, VAULT_DIRS, MAP_LIST_PATH, documentKind, isSourceNotePath, isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
 import type { KnowledgeEntity, KnowledgeFrontmatter, KnowledgeType } from "../../domain/knowledge.ts";
 import { isKnowledgeType } from "../../domain/knowledge.ts";
 import type { SourceEntity, SourceFrontmatter } from "../../domain/source.ts";
@@ -20,10 +21,9 @@ import type {
   VaultRepository,
   VaultSnapshot,
 } from "../../ports/vault-repository.ts";
+import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
 import { fileDigest, sha256File } from "../validation/hash.ts";
 import { parseMarkdown } from "../validation/frontmatter.ts";
-
-const SCAN_ROOTS = ["sources", "wiki", "maps"] as const;
 
 export class MarkdownVault implements VaultRepository {
   readonly root: string;
@@ -36,7 +36,9 @@ export class MarkdownVault implements VaultRepository {
     if (!isSafeRelativePath(relPath)) {
       throw new Error(`unsafe vault path: ${relPath}`);
     }
-    return join(this.root, relPath);
+    // Reject symbolic links in any existing segment below the vault root, so
+    // a managed content write or read cannot escape the vault.
+    return assertConfinedAbsoluteSync(this.root, join(this.root, relPath));
   }
 
   toRelative(pathOrRelative: string): string {
@@ -46,31 +48,55 @@ export class MarkdownVault implements VaultRepository {
   }
 
   async read(relPath: string): Promise<VaultDocument | null> {
+    const text = await this.readText(relPath);
+    return text === null ? null : toDocument(relPath, text);
+  }
+
+  private async readText(relPath: string): Promise<string | null> {
     const absolute = this.absolute(relPath);
-    let text: string;
     try {
-      text = await readFile(absolute, "utf8");
-    } catch {
+      return await readFile(absolute, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
     }
-    return toDocument(relPath, text);
+  }
+
+  async readNavigation(path: string): Promise<string | null> {
+    if (path === MAP_LIST_PATH) {
+      const paths: string[] = [];
+      for (const file of await listMarkdown(this.absolute(VAULT_DIRS.map))) {
+        const rel = toPosix(relative(this.root, file));
+        if (await this.readNavigation(rel) !== null) paths.push(rel);
+      }
+      return paths.join("\n") || "No published maps.";
+    }
+    const kind = documentKind(path);
+    if (kind !== "index" && !(kind === "map" && path.endsWith(".md"))) return null;
+    const text = await this.readText(path);
+    if (text === null) return null;
+    const { frontmatter, parseError } = parseMarkdown(text);
+    if (parseError || (frontmatter.status !== undefined && frontmatter.status !== "published")) return null;
+    return text;
   }
 
   async exists(relPath: string): Promise<boolean> {
     try {
       await stat(this.absolute(relPath));
       return true;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return false;
     }
   }
 
   async listInbox(): Promise<string[]> {
-    const inbox = join(this.root, "inbox");
+    const inbox = this.absolute(VAULT_DIRS.inbox);
     let entries;
     try {
       entries = await readdir(inbox, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return [];
     }
     return entries
@@ -81,16 +107,16 @@ export class MarkdownVault implements VaultRepository {
 
   async snapshot(): Promise<VaultSnapshot> {
     const documents = new Map<string, VaultDocument>();
-    for (const root of SCAN_ROOTS) {
-      for (const file of await listMarkdown(join(this.root, root))) {
+    for (const root of VAULT_SCAN_DIRS) {
+      for (const file of await listMarkdown(this.absolute(root))) {
         const relPath = toPosix(relative(this.root, file));
-        if (root === "sources" && !isSourceNotePath(relPath)) continue;
+        if (root === VAULT_DIRS.source && !isSourceNotePath(relPath)) continue;
         const doc = toDocument(relPath, await readFile(file, "utf8"));
         documents.set(relPath, doc);
       }
     }
-    const indexDoc = await this.read("index.md");
-    if (indexDoc) documents.set("index.md", indexDoc);
+    const indexDoc = await this.read(INDEX_DOC_PATH);
+    if (indexDoc) documents.set(INDEX_DOC_PATH, indexDoc);
 
     const sources: SourceEntity[] = [];
     const knowledge: KnowledgeEntity[] = [];
@@ -98,13 +124,14 @@ export class MarkdownVault implements VaultRepository {
 
     for (const doc of documents.values()) {
       if (doc.parseError) continue;
-      if (doc.path.startsWith("sources/")) {
+      const kind = documentKind(doc.path);
+      if (kind === "source") {
         const partial = asPartialSource(doc);
         if (partial) sources.push(partial);
-      } else if (doc.path.startsWith("wiki/")) {
+      } else if (kind === "knowledge") {
         const partial = asPartialKnowledge(doc);
         if (partial) knowledge.push(partial);
-      } else if (doc.path.startsWith("maps/")) {
+      } else if (kind === "map") {
         maps.push(asMap(doc));
       }
     }
@@ -165,7 +192,8 @@ async function listMarkdown(dir: string): Promise<string[]> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return [];
   }
   const files: string[] = [];
@@ -191,18 +219,6 @@ function toDocument(relPath: string, text: string): VaultDocument {
 
 function toPosix(path: string): string {
   return path.split("\\").join("/");
-}
-
-/**
- * A source note is `sources/<stem>/<stem>.md`, next to the stored original. The
- * note name must equal its directory name, so a half-renamed directory hides
- * its note from every reader; that is why the migration renames the note last.
- * Only the note is a vault document: a Markdown original has no frontmatter and
- * would be reported as a broken source note by vault lint.
- */
-function isSourceNotePath(relPath: string): boolean {
-  const segments = relPath.split("/");
-  return segments.length === 3 && segments[0] === "sources" && segments[2] === `${segments[1]}.md`;
 }
 
 function asPartialSource(doc: VaultDocument): SourceEntity | null {

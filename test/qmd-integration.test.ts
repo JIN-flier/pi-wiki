@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -64,14 +64,14 @@ test("linked queries preserve QMD index content and reject stale hits before own
   assert.deepEqual(indexState(root).documents, []);
 });
 
-test("a query never upgrades a legacy FTS database, but an explicit rebuild replaces the index", async (t) => {
+test("search degrades and writers preserve an unrecognized database", async (t) => {
   const { root, services, cleanup } = await makeVault();
   t.after(cleanup);
   const doc = note("Recovery", "数据库回滚可以撤销未提交的修改。");
   await seedVault(root, [doc], { index: false });
   const db = new DatabaseSync(join(root, ".wiki/index.db"));
   try {
-    db.exec("CREATE TABLE docs(id TEXT PRIMARY KEY); CREATE VIRTUAL TABLE docs_fts USING fts5(id UNINDEXED, body)");
+    db.exec("CREATE TABLE unrelated(title TEXT); INSERT INTO unrelated VALUES ('keep')");
   } finally {
     db.close();
   }
@@ -85,18 +85,9 @@ test("a query never upgrades a legacy FTS database, but an explicit rebuild repl
     container.close();
   }
   assert.deepEqual(await hashTree(root), before);
-  assert.equal((await services.indexService.rebuild()).documents, 1);
-  const backup = (await readdir(join(root, ".wiki"))).find(name => name.startsWith("previous-index-"));
-  assert.ok(backup);
-  const legacy = new DatabaseSync(join(root, ".wiki", backup, "index.db"), { readOnly: true });
-  try {
-    assert.deepEqual(legacy.prepare("SELECT * FROM docs_fts").all(), []);
-  } finally {
-    legacy.close();
-  }
-  const result = await services.queryService.query("撤销修改");
-  assert.ok(result.hits.some((hit) => hit.id === doc.id && hit.retrievedBy.includes("bm25")));
-  assert.equal(await readFile(join(root, doc.path), "utf8"), doc.content);
+  await assert.rejects(services.indexService.sync(), /Refusing to replace/);
+  await assert.rejects(services.indexService.rebuild(), /Refusing to replace/);
+  assert.deepEqual(await hashTree(root), before);
 });
 
 test("missing local model configuration degrades only the vector channel", async (t) => {
@@ -146,7 +137,7 @@ test("sync replaces bilingual aliases in both directions without changing the no
   for (const [, alias] of aliases) assert.deepEqual(await lexical(alias), []);
 });
 
-test("index writes refuse a linked database, unsafe journal or unrelated SQLite file", async (t) => {
+test("index writes refuse a linked database or unsafe journal", async (t) => {
   const { root, services, cleanup } = await makeVault();
   t.after(cleanup);
   const path = join(root, ".wiki/index.db");
@@ -161,10 +152,6 @@ test("index writes refuse a linked database, unsafe journal or unrelated SQLite 
     assert.deepEqual(await readFile(other), before);
     await rm(path + suffix);
   }
-  const unrelated = new DatabaseSync(path);
-  unrelated.exec("CREATE TABLE unrelated(id)");
-  unrelated.close();
-  await assert.rejects(services.indexService.sync(), /unrelated database/);
 });
 
 test("a long note gets one BM25 vote per term and cannot fill the candidate window", async (t) => {

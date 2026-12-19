@@ -1,109 +1,65 @@
 ---
 name: wiki-ingest
-description: Extract one source document into the Markdown wiki. Use inside a /wiki-ingest run to write the source note, extract concept/method/topic/question notes, merge into existing knowledge, pass wiki_lint, and commit through wiki_commit.
+description: Ingest a prepared Pi or MCP run into pi-wiki. Classify and merge knowledge, lint staged notes, and commit.
 ---
 
 # Wiki ingest
 
-Core has already prepared a staging run. Your job is the semantic half: read the
-document, write the source note and the knowledge notes, then pass lint.
+Use the `vault_label` from `wiki_ingest_next` or `wiki_write_ingest_next` on every call.
+In project mode, ingest only into managed vaults. For standalone MCP, use the
+vault the user selected for ingest. Include the returned `run_id` when you
+allocate, stage, inspect staging, lint staging, commit, or abandon. Never guess IDs.
 
-`wiki_stage_write` reports the action, target and `staged_path`. Only source
-and knowledge notes have IDs. The first successful write fixes their paths
-even if you change the title. `wiki_commit` requires a full lint pass.
+Use the Pi tool names below. On MCP, use `wiki_read_search` for `wiki_search`,
+`wiki_read_get` for `wiki_read`, and replace `wiki_` with `wiki_write_` for
+the remaining tools, such as `wiki_write_allocate_id`.
 
-## Read the references first
-
-- `references/source-frontmatter.md` — source note fields and body sections.
-- `references/knowledge-schema.md` — knowledge types, frontmatter, body templates.
-- `references/index-template.md` — `index.md` and map conventions.
+Read the source, knowledge, and navigation rules in
+[Source](references/source-frontmatter.md), [Knowledge](references/knowledge-schema.md),
+and [Index](references/index-template.md).
 
 ## Order of work
 
-1. **Read the whole input document.** It is a local file; open it with your read
-   tool. Do not summarise from a fragment or from the file name.
-2. **Write the source note.** `wiki_stage_write` with `kind: source`. Use exactly
-   the `source_id`, `sha256` and `original_file` from the kickoff message. The
-   body holds `# Summary`, `# Key Points`, `# Notes`.
-3. **Look before you create.** Call `wiki_search` with the main subjects. Read a
-   promising hit with `wiki_read` to see what it already says. Decide per
-   subject: new note, merge into an existing note, or nothing.
-4. **Stage knowledge notes.** `wiki_stage_write` with `kind: knowledge` and
-   `type` one of `concept`, `method`, `topic`, `question`.
-   - New: call `wiki_allocate_id` first, then write the note with
-     `action: create` and that `id`, in the frontmatter and in links.
-   - File names come from the title. A title with no Latin letters (for example a
-     Chinese title) needs `slug` on `wiki_stage_write`: a short English rendering,
-     `"motor imagery decoding"`. This holds for the source note too, whose title
-     is the document title. Core refuses the write without it.
-   - Existing: `action: update` with the published `id` and its `type`. Preserve
-     every fact the published note already states; you are merging, not
-     replacing.
-   - One subject per note. If a note would need two unrelated definitions, split it.
+1. **Read the entire input file.** Extract only what the document supports.
+2. **Stage the source.** Use `wiki_stage_write` with `kind: source`. Copy
+   `source_id`, `sha256`, and `original_file` from the run. Include Summary,
+   Key Points, and Notes.
+3. **Check existing knowledge.** Search each subject with `wiki_search` and
+   inspect relevant hits with `wiki_read`. Decide whether to create, merge, or skip.
+4. **Classify and stage one subject per note.** Classify each new note by its
+   purpose before allocating an ID. Avoid defaults and quotas.
+   - `concept` explains a definition or mechanism.
+   - `method` describes how to achieve a goal through a procedure.
+   - `topic` surveys a field, its scope, and related work.
+   - `question` identifies a specific unresolved problem and the gap in evidence.
+
+   For a new note, pass the chosen `type` to `wiki_allocate_id`. For an update,
+   keep the published ID and type and merge the evidence. Use the same ID and
+   type in the frontmatter and in `wiki_stage_write` with `kind: knowledge`.
+   For source or knowledge titles without Latin letters, supply an English
+   `slug` such as `motor imagery decoding`. The first write fixes the path.
 5. **Navigation.** Update `index.md` (`kind: index`) or a map (`kind: map`,
    `target: AI`) only when the new knowledge belongs in a section that exists or
    clearly should. Do not invent a map per note.
-6. **Lint, then fix.** Call `wiki_lint` with `scope: staged`. Every error names
-   the file, the field and a fix. Rewrite the candidate and lint again. Expect
-   `LINK_NOT_FOUND` when `related` or `source_refs` was not yet written, and
-   `HASH_MISMATCH` when the sha256 was retyped instead of copied.
-7. **Commit.** Call `wiki_commit`. On a lint failure it publishes nothing; fix
-   and retry. The configured limit (default 3) caps lint rounds. When it is
-   reached the run is marked failed: stop this file and let Core decide what
-   happens next via `wiki_ingest_next`.
+6. **Lint.** Run `wiki_lint` with `scope: staged`. Fix errors and repeat until
+   it passes. If the run reaches its retry limit, report the failure and move on.
+7. **Commit.** Call `wiki_commit` only after lint passes. If commit reports
+   lint errors, fix the candidates before retrying.
 
-## Staging examples
+## Staging rules
 
-Each row shows a call to `wiki_stage_write` in the active run and the values
-in its reply. Replace `sourceMd` and `noteMd` with complete Markdown, including
-frontmatter. Use the actual IDs and their last UUID fields for the placeholders.
-The example titles are "Signals" and "Filtering". The vault already has an index.
+- Write complete Markdown through `wiki_stage_write` only. Never edit vault files
+  directly. Use `action: update` for published targets. New targets default to
+  `create`. Use the returned target for later reads.
+- Every knowledge note needs at least one `source_refs` entry. Refer only to
+  staged or published IDs in `source_refs` and `related`.
+- Quote YAML titles containing a colon or starting with a hyphen.
 
-| Input | Reply |
-| --- | --- |
-| `{kind: "source", content: sourceMd}` | `staged create sources/src-signals-<tail>/src-signals-<tail>.md`, `id: <source_id>`, `staged_path: changes/sources/src-signals-<tail>/src-signals-<tail>.md` |
-| `{kind: "knowledge", type: "concept", id: noteId, content: noteMd}` | `staged create wiki/concepts/kn-filtering-<tail>.md`, `id: <noteId>`, `staged_path: changes/wiki/concepts/kn-filtering-<tail>.md` |
-| `{kind: "map", target: "AI", content: "# AI"}` | `staged create maps/AI.md`, `staged_path: changes/maps/AI.md` |
-| `{kind: "index", action: "update", content: "# Topics"}` | `staged update index.md`, `staged_path: changes/index.md` |
+## Batch and report
 
-The run supplies the source ID. Put it in the source frontmatter. For a new
-knowledge note, use the ID from `wiki_allocate_id`. Its optional slug gives
-a provisional path. Use the target returned by `wiki_stage_write` for later
-reads. The action defaults to `create`. Use `update` for a published target.
+Pi's `/wiki-ingest` processes the whole inbox. After each successful commit in
+a batch, call `wiki_ingest_next` with the same label. Treat each file
+independently until the tool reports `done`. Resume an
+interrupted run only with its original label and run ID.
 
-## Batch
-
-One `/wiki-ingest` call covers the whole inbox, one file at a time. Core hands
-you a single file; when `wiki_commit` succeeds, call `wiki_ingest_next`. That
-tool returns the next new file, or `done` when the inbox has nothing left.
-
-The `remaining` count in each identity block says how many files Core will still
-offer, so you can stop between files if the operator asks.
-
-Each file it returns is a fresh unit: read that document, search for its own
-subjects, and do not carry facts, ids or subjects over from the previous file.
-When `wiki_ingest_next` reports `done`, write the batch report.
-
-Core quarantines a file after `ingest.max_attempts` failed runs. One run can
-include multiple lint rounds.
-Core never deletes or moves the inbox file: the inbox is a log of what was
-imported, and the source copy is what proves it.
-
-## Hard rules
-
-- Write only through `wiki_stage_write`. Never edit `sources/`, `wiki/`, `maps/`,
-  `index.md`, `.wiki/manifest.json` or `.wiki/index.db` directly.
-- Copy ids, hashes and the original file name from tool output. Never invent or
-  guess them.
-- Every knowledge note needs at least one `source_refs` entry, and every
-  `source_refs`/`related` id must exist in staging or the published vault.
-- Frontmatter is YAML. Quote titles containing `:` or starting with `-`.
-- Do not create a note for something the document does not support. A short,
-  accurate note beats a speculative one.
-- Staging is not the vault. Nothing you write is visible to `/wiki-query` until
-  `wiki_commit` succeeds.
-
-## Final report
-
-After a successful commit, report the source id, each knowledge id with its title
-and whether it was created or updated, and any subject you chose not to extract.
+Report each source ID, each note's ID, title, type and action, and any omissions.

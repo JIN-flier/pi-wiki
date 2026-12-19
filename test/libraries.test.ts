@@ -1,247 +1,182 @@
 /**
- * Which libraries a project answers from.
+ * Project label resolution under the label-only project contract.
  *
- * `<config-dir>/pi-wiki.json` is the whole contract, and it is external input:
- * it can be missing, unparsable, wrong-shaped, point at a path that moved, at a
- * directory that is not a vault, or at a vault this build cannot read. Every one
- * of those has to name itself in an issue and leave the question answerable.
+ * The project file lists labels only; the global registry is the single source
+ * of paths. managed grants maintenance and reads, linked grants queries,
+ * published reads and published lint only. Invalid files are refused, never
+ * treated as an empty configuration.
  */
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { test } from "node:test";
-import { initialiseVault } from "../core/application/init-service.ts";
-import { TEMPLATE_ROOT } from "../core/bootstrap/config.ts";
-import { ServiceCache } from "../core/bootstrap/create-services.ts";
-import { LIBRARIES_FILE, resolveLibraries } from "../core/bootstrap/libraries.ts";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { createWikiCore } from "../core/application/core.ts";
 import { knowledgePath, newKnowledgeId } from "../core/domain/identity.ts";
 import { knowledgeMarkdown, seedVault } from "./helpers/vault.ts";
+import {
+  makeHome,
+  makeMinimalVault,
+  readProject,
+  tempDir,
+  writeProjectConfig,
+  writeRegistry,
+} from "./helpers/core.ts";
 
-async function scratch(t: { after(fn: () => Promise<void>): void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "pi-wiki-libs-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
+async function world(t: TestContext) {
+  const home = await makeHome(t);
+  const base = await tempDir(t, "pi-wiki-libs-");
+  const local = await makeMinimalVault(t, base, "local");
+  const linked = await makeMinimalVault(t, base, "linked");
+  await writeRegistry(home, { local, linked });
+  const project = join(home, "project");
+  await mkdir(project, { recursive: true });
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  return { home, base, local, linked, project, core };
 }
 
-/** An initialised vault at `path`, so it carries `.wiki/config.yaml`. */
-async function vaultAt(path: string): Promise<string> {
-  const outcome = await initialiseVault(path, { templateRoot: TEMPLATE_ROOT });
-  assert.ok(outcome.kind === "initialised" || outcome.kind === "already-initialised");
-  return path;
-}
-
-async function writeConfig(root: string, payload: unknown): Promise<string> {
-  const dir = join(root, ".pi");
-  await mkdir(dir, { recursive: true });
-  const path = join(dir, LIBRARIES_FILE);
-  await writeFile(path, typeof payload === "string" ? payload : JSON.stringify(payload), "utf8");
-  return path;
-}
-
-const resolve = (cwd: string, trusted = true) =>
-  resolveLibraries(cwd, { configDirName: ".pi", trusted });
-
-test("a project with no config file answers from its own vault only", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-
-  const set = await resolve(root);
-
-  assert.deepEqual(set.local, {
-    id: "local",
-    label: basename(root),
-    root,
-    origin: "local",
-  });
-  assert.deepEqual(set.linked, []);
-  assert.deepEqual(set.issues, []);
+test("project labels keep order and resolve through the global registry", async (t) => {
+  const w = await world(t);
+  await writeProjectConfig(w.project, { managed: ["local"], linked: ["linked"] });
+  const listing = await w.core.listLibraries({ project: { root: w.project } });
+  assert.equal(listing.scope, "project");
+  assert.deepEqual(listing.libraries.map((item) => [item.label, item.access]), [
+    ["local", "managed"],
+    ["linked", "linked"],
+  ]);
+  assert.deepEqual(listing.issues, []);
 });
 
-test("a relative path resolves against the config directory, and the label defaults to the folder name", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-  const relativeVault = await vaultAt(join(root, ".pi", "libs", "alpha"));
-  const elsewhere = await scratch(t);
-  const absoluteVault = await vaultAt(join(elsewhere, "beta"));
-  await writeConfig(root, {
-    libraries: [
-      { path: "libs/alpha" },
-      { path: absoluteVault },
-      { path: "libs/alpha", label: "  twin  ", unknown_key: "ignored" },
-    ],
-  });
-
-  const set = await resolve(root);
-
-  assert.deepEqual(
-    set.linked.map((library) => [library.id, library.label, library.root, library.origin]),
-    [
-      ["alpha", "alpha", relativeVault, "linked"],
-      ["beta", "beta", absoluteVault, "linked"],
-      ["twin", "twin", relativeVault, "linked"],
-    ],
-  );
-  assert.deepEqual(set.issues, []);
+test("project arrays reject duplicates, cross-group conflicts, invalid labels and unknown references", async (t) => {
+  const w = await world(t);
+  const cases: Array<[string, RegExp]> = [
+    [JSON.stringify({ "managed-vaults": ["local", "local"], "linked-vaults": [] }), /duplicate label "local"/],
+    [JSON.stringify({ "managed-vaults": ["local"], "linked-vaults": ["local"] }), /both managed-vaults and linked-vaults/],
+    [JSON.stringify({ "managed-vaults": ["Local!"], "linked-vaults": [] }), /not a valid vault label/],
+    [JSON.stringify({ "managed-vaults": [], "linked-vaults": ["missing"] }), /unknown vault label "missing"/],
+    [JSON.stringify({ "managed-vaults": [], "linked-vaults": [], "extra": [] }), /unknown field "extra"/],
+    [JSON.stringify({ "managed-vaults": "local" }), /must be an array/],
+    ['{"managed-vaults": ["local"], "managed-vaults": []}', /duplicate key/],
+  ];
+  for (const [text, pattern] of cases) {
+    await mkdir(join(w.project, ".pi"), { recursive: true });
+    await writeFile(join(w.project, ".pi", "pi-wiki.json"), text, "utf8");
+    await assert.rejects(w.core.listLibraries({ project: { root: w.project } }), pattern, text);
+  }
 });
 
-test("a path that is not a directory is reported and skipped", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-  const configPath = await writeConfig(root, { libraries: [{ path: "gone" }] });
-
-  const set = await resolve(root);
-
-  assert.deepEqual(set.linked, []);
-  assert.deepEqual(
-    set.issues.map((issue) => issue.code),
-    ["PATH_MISSING"],
-  );
-  assert.equal(set.issues[0]?.root, join(root, ".pi", "gone"));
-  assert.ok(set.issues[0]?.root !== configPath);
-  assert.ok(set.local, "the local vault still resolves");
-});
-
-test("a directory without a vault in it is reported and skipped", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-  await mkdir(join(root, ".pi", "notes"), { recursive: true });
-  await writeConfig(root, { libraries: [{ path: "notes" }] });
-
-  const set = await resolve(root);
-
-  assert.deepEqual(set.linked, []);
-  assert.deepEqual(
-    set.issues.map((issue) => issue.code),
-    ["NOT_A_VAULT"],
-  );
-  assert.ok(set.local);
-});
-
-test("a vault from another schema is reported and skipped", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-  const future = await vaultAt(join(root, ".pi", "future"));
-  await writeFile(join(future, ".wiki", "config.yaml"), "schema:\n  version: 99\n", "utf8");
-  await writeConfig(root, { libraries: [{ path: "future" }] });
-
-  const set = await resolve(root);
-
-  assert.deepEqual(set.linked, []);
-  assert.deepEqual(
-    set.issues.map((issue) => issue.code),
-    ["SCHEMA_INCOMPATIBLE"],
-  );
-  assert.match(set.issues[0]?.message ?? "", /99/);
-});
-
-test("two libraries cannot share one citation name", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-  await vaultAt(join(root, ".pi", "one"));
-  await vaultAt(join(root, ".pi", "two"));
-  await vaultAt(join(root, ".pi", "three"));
-  await writeConfig(root, {
-    libraries: [
-      { path: "one", label: "same" },
-      { path: "two", label: "same" },
-      { path: "three", label: "local" },
-    ],
-  });
-
-  const set = await resolve(root);
-
-  assert.deepEqual(
-    set.linked.map((library) => library.id),
-    ["same"],
-  );
-  assert.deepEqual(
-    set.issues.map((issue) => issue.code),
-    ["DUPLICATE", "DUPLICATE"],
-  );
-});
-
-test("a malformed entry is reported by index and the others still load", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-  const alpha = await vaultAt(join(root, ".pi", "alpha"));
-  await writeConfig(root, { libraries: [{ path: 7 }, "alpha", { path: "alpha", label: 3 }, { path: "alpha" }] });
-
-  const set = await resolve(root);
-
-  assert.deepEqual(
-    set.linked.map((library) => library.root),
-    [alpha],
-  );
-  assert.deepEqual(
-    set.issues.map((issue) => issue.code),
-    ["CONFIG_INVALID", "CONFIG_INVALID", "CONFIG_INVALID"],
-  );
-  assert.match(set.issues[0]?.message ?? "", /libraries\[0\]/);
-});
-
-test("invalid JSON still serves the local vault", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
+test("linked access allows read and published lint but refuses maintenance", async (t) => {
+  const w = await world(t);
   const noteId = newKnowledgeId();
-  await seedVault(root, [
+  await seedVault(w.linked, [
+    {
+      path: knowledgePath("concept", noteId, "linked only note"),
+      content: knowledgeMarkdown({
+        id: noteId,
+        type: "concept",
+        title: "Linked Only Note",
+        summary: "Readable through linked.",
+        sourceRefs: [],
+      }),
+    },
+  ]);
+  await writeProjectConfig(w.project, { managed: [], linked: ["linked"] });
+  const project = { root: w.project };
+  const read = await w.core.read({ vault_label: "linked", id: noteId, project });
+  assert.equal(read.entity.id, noteId);
+  const lint = await w.core.lint({ vault_label: "linked", scope: "vault", project });
+  assert.equal(lint.ok, true, JSON.stringify(lint.errors));
+  await assert.rejects(
+    w.core.index({ vault_label: "linked", action: "sync", project }),
+    /linked, not managed/,
+  );
+  await assert.rejects(
+    w.core.prepareNext({ vault_label: "linked", project }),
+    /linked, not managed/,
+  );
+  await assert.rejects(
+    w.core.lint({ vault_label: "linked", scope: "staged", run_id: "x", project }),
+    /linked, not managed/,
+  );
+});
+
+test("an undeclared label is refused for local project calls", async (t) => {
+  const w = await world(t);
+  await writeProjectConfig(w.project, { managed: [], linked: [] });
+  await assert.rejects(
+    w.core.read({ vault_label: "local", id: "kn-x", project: { root: w.project } }),
+    /not declared by this project/,
+  );
+});
+
+test("an untrusted project skips linked vaults but still queries managed ones", async (t) => {
+  const w = await world(t);
+  const noteId = newKnowledgeId();
+  await seedVault(w.local, [
     {
       path: knowledgePath("concept", noteId),
       content: knowledgeMarkdown({
         id: noteId,
         type: "concept",
-        title: "Local Only Note",
-        summary: "Answers from the project's own vault.",
+        title: "Managed Quagga",
+        summary: "Managed vault answer.",
         sourceRefs: [],
       }),
     },
   ]);
-  await writeConfig(root, "{ this is not json");
-
-  const set = await resolve(root);
-  assert.deepEqual(
-    set.issues.map((issue) => issue.code),
-    ["CONFIG_INVALID"],
-  );
-  assert.ok(set.local);
-
-  const cache = new ServiceCache();
-  t.after(() => cache.closeAll());
-  const service = await cache.federation({ cwd: root, isProjectTrusted: () => true });
-  const result = await service.query("local only note", { topK: 5 });
-  assert.ok(
-    result.hits.some((hit) => hit.id === noteId),
-    JSON.stringify(result.hits),
+  await writeProjectConfig(w.project, { managed: ["local"], linked: ["linked"] });
+  const result = await w.core.search({ query: "Managed Quagga", project: { root: w.project, trusted: false } });
+  assert.deepEqual(result.labels, ["local"]);
+  assert.ok(result.notices.some((line) => /not trusted/.test(line)));
+  await assert.rejects(
+    w.core.read({ vault_label: "linked", id: noteId, project: { root: w.project, trusted: false } }),
+    /not trusted/,
   );
 });
 
-test("an untrusted project does not follow its links", async (t) => {
-  const root = await scratch(t);
-  await vaultAt(root);
-  await vaultAt(join(root, ".pi", "alpha"));
-  const configPath = await writeConfig(root, { libraries: [{ path: "alpha" }] });
-
-  const set = await resolve(root, false);
-
-  assert.deepEqual(set.linked, []);
-  assert.deepEqual(
-    set.issues.map((issue) => [issue.code, issue.root]),
-    [["UNTRUSTED_PROJECT", configPath]],
-  );
-  assert.ok(set.local, "trust gates the links, not the project's own vault");
+test("project query reads managed and linked and reports library provenance", async (t) => {
+  const w = await world(t);
+  const localId = newKnowledgeId();
+  const linkedId = newKnowledgeId();
+  await seedVault(w.local, [
+    {
+      path: knowledgePath("concept", localId),
+      content: knowledgeMarkdown({
+        id: localId,
+        type: "concept",
+        title: "Local Narwhal",
+        summary: "Local vault answer.",
+        sourceRefs: [],
+      }),
+    },
+  ]);
+  await seedVault(w.linked, [
+    {
+      path: knowledgePath("concept", linkedId),
+      content: knowledgeMarkdown({
+        id: linkedId,
+        type: "concept",
+        title: "Linked Narwhal",
+        summary: "Linked vault answer.",
+        sourceRefs: [],
+      }),
+    },
+  ]);
+  await writeProjectConfig(w.project, { managed: ["local"], linked: ["linked"] });
+  const result = await w.core.search({ query: "Narwhal", project: { root: w.project } });
+  assert.deepEqual(result.labels, ["local", "linked"]);
+  assert.deepEqual(new Set(result.reports.filter((r) => r.status !== "failed").map((r) => r.library.label)), new Set(["local", "linked"]));
+  assert.ok(result.hits.some((hit) => hit.library === "local"));
+  assert.ok(result.hits.some((hit) => hit.library === "linked"));
+  assert.match(result.context.text, /local \(/);
+  assert.match(result.context.text, /linked \(/);
 });
 
-test("a project with no vault of its own still resolves its links", async (t) => {
-  const root = await scratch(t);
-  const alpha = await vaultAt(join(root, ".pi", "alpha"));
-  await writeConfig(root, { libraries: [{ path: "alpha" }] });
-
-  const set = await resolve(root);
-
-  assert.equal(set.local, null);
-  assert.deepEqual(
-    set.linked.map((library) => library.root),
-    [alpha],
-  );
-  assert.deepEqual(set.issues, []);
+test("repository helpers leave the on-disk project file untouched when only reading", async (t) => {
+  const w = await world(t);
+  await writeProjectConfig(w.project, { managed: ["local"] });
+  const before = await readProject(w.project);
+  assert.equal(before.status, "ok");
+  await w.core.listLibraries({ project: { root: w.project } });
+  assert.deepEqual(await readProject(w.project), before);
 });

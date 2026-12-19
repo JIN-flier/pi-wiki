@@ -5,9 +5,8 @@
  * against the union of candidates and published vault. `vault` validates the
  * published files themselves, including originals and manifest agreement.
  */
-import { isKnowledgeId, isSourceId, isSafeRelativePath, parseEntityStem, stemBelongsToId, entityTail } from "../domain/identity.ts";
-import type { KnowledgeType } from "../domain/knowledge.ts";
-import { isKnowledgeType } from "../domain/knowledge.ts";
+import { documentKind, isSourceNotePath, isKnowledgeId, isSourceId, isSafeRelativePath, parseEntityStem, stemBelongsToId, entityTail } from "../domain/identity.ts";
+import { isKnowledgeType, KNOWLEDGE_DIRS } from "../domain/knowledge.ts";
 import type { IngestWorkspace } from "../ports/ingest-workspace.ts";
 import type { ManifestRepository } from "../ports/manifest-repository.ts";
 import type { VaultDocument, VaultRepository, VaultSnapshot } from "../ports/vault-repository.ts";
@@ -103,17 +102,17 @@ export class LintService {
         errors.push(issue("FRONTMATTER_PARSE", doc.path, undefined, doc.parseError, "Fix the YAML frontmatter"));
         continue;
       }
-      // Maps and index.md are plain Markdown; entity files are not.
-      if (!doc.hasFrontmatter && (doc.path.startsWith("sources/") || doc.path.startsWith("wiki/"))) {
+      const kind = documentKind(doc.path);
+      if (!doc.hasFrontmatter && (kind === "source" || kind === "knowledge")) {
         errors.push(
           issue("FRONTMATTER_PARSE", doc.path, undefined, "missing YAML frontmatter", "Add the required frontmatter"),
         );
         continue;
       }
-      if (doc.path.startsWith("sources/")) {
+      if (kind === "source") {
         const result = await this.checkSourceEntity(doc, snapshot);
         errors.push(...result.errors);
-      } else if (doc.path.startsWith("wiki/")) {
+      } else if (kind === "knowledge") {
         const result = this.checkKnowledgeEntity(doc, sourceIds, knowledgeIds, documentPaths);
         errors.push(...result.errors);
         warnings.push(...result.warnings);
@@ -162,6 +161,13 @@ export class LintService {
     const changes = allChanges.filter(
       (change) => !targets || targets.has(change.target) || targets.has(change.staged_path),
     );
+
+    if (targets) {
+      const paths = new Set(changes.flatMap((change) => [change.target, change.staged_path]));
+      for (const target of targets) {
+        if (!paths.has(target)) errors.push(issue("TARGET_MISSING", target, "target", "No staged candidate matches this path"));
+      }
+    }
 
     if (!targets && changes.filter((change) => change.kind === "source").length !== 1) {
       errors.push(issue("SOURCE_MISMATCH", runId, "source_id", "a complete run needs exactly one source", "Stage this run's source note"));
@@ -268,17 +274,13 @@ export class LintService {
     if (typeof id === "string" && !isSourceId(id)) {
       errors.push(issue("ID_INVALID", doc.path, "id", `${id} is not a src-<uuidv7> id`, "Let Core allocate the id"));
     }
-    if (typeof id === "string" && sourceNoteStemMismatch(doc.path)) {
+    if (typeof id === "string" && !isSourceNotePath(doc.path)) {
       errors.push(issue("FILENAME_MISMATCH", doc.path, "id", "source note must sit at sources/<stem>/<stem>.md", "Rename the note to its stem"));
     }
     if (typeof id === "string") {
       const stem = noteStem(doc.path);
       if (!stemBelongsToId(stem, id, "src")) {
-        errors.push(
-          stem === id
-            ? issue("FILENAME_MISMATCH", doc.path, "id", `${stem} is a legacy id-only name`, "Run node scripts/migrate-filenames.ts <vault> --apply")
-            : issue("FILENAME_MISMATCH", doc.path, "id", `${stem} does not end with this id's ${entityTail(id)}`, "Rename the file to its id stem"),
-        );
+        errors.push(issue("FILENAME_MISMATCH", doc.path, "id", `${stem} must use a slug and the id suffix ${entityTail(id)}`, "Rename the file to its id stem"));
       } else if (!parseEntityStem(stem)?.slug) {
         errors.push(issue("SLUG_REQUIRED", doc.path, "id", `${stem} has no readable slug`, "Pass an English slug; this title has no Latin letters"));
       }
@@ -343,18 +345,13 @@ export class LintService {
     }
     if (isKnowledgeType(type) && typeof id === "string") {
       const stem = noteStem(doc.path);
-      if (!doc.path.startsWith("wiki/") || !stemBelongsToId(stem, id, "kn")) {
-        const legacy = stem === id;
-        errors.push(
-          legacy
-            ? issue("FILENAME_MISMATCH", doc.path, "id", `${stem} is a legacy id-only name`, "Run node scripts/migrate-filenames.ts <vault> --apply")
-            : issue("FILENAME_MISMATCH", doc.path, "id", `${stem} does not end with this id's ${entityTail(id)}`, "Rename the file to its id stem"),
-        );
+      if (documentKind(doc.path) !== "knowledge" || !stemBelongsToId(stem, id, "kn")) {
+        errors.push(issue("FILENAME_MISMATCH", doc.path, "id", `${stem} must use a slug and the id suffix ${entityTail(id)}`, "Rename the file to its id stem"));
       } else if (!parseEntityStem(stem)?.slug) {
         errors.push(issue("SLUG_REQUIRED", doc.path, "id", `${stem} has no readable slug`, "Pass an English slug; this title has no Latin letters"));
       } else {
         const dir = doc.path.split("/")[1] ?? "";
-        const expected = { concept: "concepts", method: "methods", topic: "topics", question: "questions" }[type as KnowledgeType];
+        const expected = KNOWLEDGE_DIRS[type];
         if (dir !== expected) {
           errors.push(issue("PATH_CONVENTION", doc.path, "type", `${type} belongs in wiki/${expected}/`, "Move the candidate to the directory matching its type"));
         }
@@ -388,8 +385,9 @@ function indexDocuments(documents: Map<string, VaultDocument>) {
     const id = doc.frontmatter.id;
     if (typeof id !== "string") continue;
     byId.set(id, [...(byId.get(id) ?? []), doc.path]);
-    if (doc.path.startsWith("sources/") && isSourceId(id)) sourceIds.add(id);
-    if (doc.path.startsWith("wiki/") && isKnowledgeId(id) && isKnowledgeType(doc.frontmatter.type)) knowledgeIds.add(id);
+    const kind = documentKind(doc.path);
+    if (kind === "source" && isSourceId(id)) sourceIds.add(id);
+    if (kind === "knowledge" && isKnowledgeId(id) && isKnowledgeType(doc.frontmatter.type)) knowledgeIds.add(id);
   }
   const duplicates: LintIssue[] = [];
   for (const [id, paths] of byId) {
@@ -432,12 +430,6 @@ function linksCheck(
 
 function noteStem(path: string): string {
   return (path.split("/").pop() ?? path).replace(/\.md$/, "");
-}
-
-/** `sources/<stem>/<stem>.md` is the only shape a source note may take. */
-function sourceNoteStemMismatch(path: string): boolean {
-  const segments = path.split("/");
-  return segments.length !== 3 || segments[0] !== "sources" || noteStem(path) !== segments[1];
 }
 
 function normalizeTarget(target: string): string {

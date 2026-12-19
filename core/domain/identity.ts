@@ -77,14 +77,29 @@ export function normalizeRelativePath(value: string): string {
  * adapter, the staging workspace and lint cannot drift apart.
  */
 
+export const VAULT_DIRS = { source: "sources", knowledge: "wiki", map: "maps", inbox: "inbox" } as const;
+export const MAP_LIST_PATH = `${VAULT_DIRS.map}/`;
+export const INDEX_DOC_PATH = "index.md";
+
+export function documentKind(path: string) {
+  if (path === INDEX_DOC_PATH) return "index";
+  if (path.startsWith(MAP_LIST_PATH)) return "map";
+  if (path.startsWith(`${VAULT_DIRS.source}/`)) return "source";
+  if (path.startsWith(`${VAULT_DIRS.knowledge}/`)) return "knowledge";
+}
+
+export function isSourceNotePath(path: string): boolean {
+  const segments = path.split("/");
+  return segments.length === 3 && segments[0] === VAULT_DIRS.source && segments[2] === `${segments[1]}.md`;
+}
 
 export function sourceDir(id: EntityId, slug = ""): string {
-  return `sources/${entityStem("src", id, slug)}`;
+  return `${VAULT_DIRS.source}/${entityStem("src", id, slug)}`;
 }
 
 export function sourceDocPath(id: EntityId, slug = ""): string {
   const stem = entityStem("src", id, slug);
-  return `sources/${stem}/${stem}.md`;
+  return `${VAULT_DIRS.source}/${stem}/${stem}.md`;
 }
 
 export function sourceOriginalPath(id: EntityId, originalFile: string, slug = ""): string {
@@ -151,11 +166,9 @@ export function stemBelongsToId(stem: string, id: EntityId, prefix: EntityPrefix
 }
 
 export function knowledgePath(type: KnowledgeType, id: EntityId, slug = ""): string {
-  return `wiki/${KNOWLEDGE_DIRS[type]}/${entityStem("kn", id, slug)}.md`;
+  return `${VAULT_DIRS.knowledge}/${KNOWLEDGE_DIRS[type]}/${entityStem("kn", id, slug)}.md`;
 }
 
 export function mapPath(name: string): string {
-  return `maps/${name}.md`;
+  return `${MAP_LIST_PATH}${name}.md`;
 }
-
-export const INDEX_DOC_PATH = "index.md";

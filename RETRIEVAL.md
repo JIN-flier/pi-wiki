@@ -1,101 +1,100 @@
-# Chinese and bilingual retrieval
+# Retrieval
 
-Use Node 24 and `npm ci`. The locked `@tobilu/qmd` 2.9.0 SDK uses native
-`better-sqlite3`, `sqlite-vec` and `node-llama-cpp` packages. Keep platform
-dependencies installed even if embeddings are disabled. No QMD server is
-required.
+Try `/wiki-query "向量检索" --top-k 5` in Pi or [`wiki_read_search`](mcp/README.md#connect-and-search)
+over MCP. By default (`mode: off`), BM25 matches keywords and wiki links
+lead to related notes. Neither needs an embedding model.
 
-## Upgrade an existing vault
+## Enable embedding search
 
-1. Stop other writers and back up the vault. Ignore `.wiki/previous-index-*/`
-   in existing vaults. If you moved `index.database`, ignore the equivalent
-   paths and SQLite sidecars there.
-2. From the package checkout run `npm run rebuild:index -- /path/to/vault`
-   as the owner. The first rebuild or sync saves a recognized legacy index
-   under `previous-index-*/` next to the database. The backup can contain
-   old note text. Protect it like the vault.
-3. Restart Pi or MCP after changing configuration. Repeat for each linked
-   library from its owning project. Search never creates a missing index or
-   upgrades an old one. Wiki can still answer if the database is unavailable.
+1. Merge these settings into the vault's `.wiki/config.yaml`. For remote
+   inference change `mode` to `remote` and `profile` to `approved`.
 
-BM25 and Wiki work without a model. To match another language, add an alias
-such as `aliases: ["transaction rollback"]` to a Chinese note, or
-`aliases: ["向量检索"]` to an English note. Sync as the owner. Without shared
-terms or aliases, BM25 cannot translate. Related notes can still appear
-through Wiki links.
+   ```yaml
+   retrieval:
+     retrievers:
+       vector:
+         mode: local
+         profile: smoke
+         top_k: 3
+         timeout_ms: 30000
+     fusion:
+       rrf_k: 60
+   ```
 
-## Choose a model
+2. Set `PI_WIKI_MODEL_PROFILES` as shown below in each host that builds or
+   queries the index (Pi, MCP or CLI). Restart hosts after environment changes.
+3. [Rebuild the index](#sync-or-rebuild) and repeat your query.
 
-Merge this block into `.wiki/config.yaml`. The default mode is `off`.
-The other modes are `local` and `remote`. The profile name refers to
-`PI_WIKI_MODEL_PROFILES` in the Pi, MCP or rebuild process environment.
+### Local embeddings
 
-```yaml
-retrieval:
-  retrievers:
-    vector:
-      mode: local
-      profile: smoke
-      top_k: 3
-      timeout_ms: 30000
-  fusion:
-    rrf_k: 60
-```
-
-For local inference, supply a trusted multilingual GGUF file on the host.
-The following example uses Qwen3-Embedding-0.6B Q4_K_M from
-[smarttasks](https://huggingface.co/smarttasks/Qwen3-Embedding-0.6B-GGUF).
-Change the path and verify the digest independently before loading a model.
+Use a trusted multilingual GGUF file. This example uses
+[Qwen3-Embedding-0.6B Q4_K_M from smarttasks](https://huggingface.co/smarttasks/Qwen3-Embedding-0.6B-GGUF).
+Adjust the path and verify the digest independently before loading it.
 
 ```sh
 export PI_WIKI_MODEL_PROFILES='{"smoke":{"mode":"local","path":"/models/Qwen3-Embedding-0.6B-Q4_K_M.gguf","sha256":"17c3e3f2eaabc6e321702b4a13680d042e72afc5d602f359f27a670c3e54718c"}}'
 export QMD_LLAMA_GPU=off
 node scripts/lab/check-local-qmd.ts
-npm run rebuild:index -- /path/to/vault
 ```
 
-The check uses two temporary published notes with no aliases. It blocks
-fetch and checks both target ranks and context IDs. The model loads in
-process. pi-wiki serializes model use, hashes the file for each operation
-and closes each store afterwards. The process defaults to
-`QMD_EMBED_PARALLELISM=1` and `QMD_EMBED_CONTEXT_SIZE=512` unless set before
-SDK import. These controls do not guarantee a 1 GiB ceiling.
+The probe blocks fetch and checks ranks and context IDs for two temporary
+published notes without aliases. pi-wiki serializes in-process inference,
+hashes the model on each operation and closes each store afterward.
+To change the defaults (`QMD_EMBED_PARALLELISM=1` and
+`QMD_EMBED_CONTEXT_SIZE=512`), set them before SDK import. Neither setting
+guarantees a 1 GiB memory ceiling.
 
-For remote inference, explicitly authorize the canonical path of each
-library. Use `mode: remote` and `profile: approved` in that library.
-The following example describes the configuration only. Remote inference
-has not been exercised.
+### Remote embeddings
+
+**Only authorize vaults whose content and questions may leave the host.**
+The endpoint receives published titles, tags, aliases, summaries and body
+chunks during indexing, and questions during search, including those from
+linked projects. This configuration example has not been tested against a
+live remote endpoint.
 
 ```sh
 export PI_WIKI_MODEL_PROFILES='{"approved":{"mode":"remote","uri":"https://example.org/v1#model-id","apiKeyEnv":"EMBEDDING_KEY","revision":"1","vaults":["/absolute/path/to/vault"]}}'
 ```
 
-Set `EMBEDDING_KEY` through your host secret manager. This permission lets
-the endpoint receive published titles, tags, aliases, summaries and body
-chunks during indexing, and user questions during search, including questions
-from a linked project. Never grant it to a library whose content or questions
-must stay local. A vault cannot set the endpoint or key. Bump `revision`
-when the deployment changes and rebuild. Restart the host to revoke access.
+Set the URI and list each authorized canonical vault path in `vaults`.
+A label alone grants no permission. The host controls the endpoint and
+supplies `EMBEDDING_KEY` through its secret manager. On deployment changes,
+increment `revision` and rebuild. To revoke access, remove the authorization
+and restart the host.
 
-## Diagnose and roll back
+## Sync or rebuild
 
-- The SDK stores FTS5 and vectors in one SQLite file. Indexing uses up to
-  8,000 body characters per document. Chunks span 352 code points with 32
-  overlapping. Query context reads up to 6,000 body characters independently.
-  A hit can therefore cite a note without including the matching passage.
-- Search checks published content again. Withdrawal, deletion or changed
-  indexed fields invalidate stale hits before the next owner sync.
-  Sync updates active chunks. Rebuild to remove inactive index data.
-- Vector search falls back to the remaining enabled channels on a missing
-  profile, authorization failure, timeout or model mismatch. Check `failures`
-  and `vectorError`. The timeout covers query waiting and is also passed to
-  the SDK for the whole embedding run. Native work may finish later.
-  Increase it for larger builds. No automatic switch to a network provider
-  occurs. Top-k and RRF defaults are starting values. Nearest neighbours
-  can be unrelated even when no answer exists.
-- To disable embeddings, set `mode: off` and restart. Rebuild in off mode to
-  discard stored vectors. For a full rollback, stop readers and writers,
-  move the database and its journals aside together, restore the old package
-  and configuration without `vector`, then rebuild from current Markdown
-  using that version. Only restore a previous database if the notes still
-  match that snapshot.
+Use `wiki_index` in Pi or `wiki_write_index` over MCP.
+
+- **`action: sync`** updates active chunks. Search checks hits against
+  published content and drops withdrawn, deleted or changed entries
+  even before sync.
+- **`action: rebuild`** replaces missing indexes, applies model changes
+  and removes inactive data. From the checkout, specify the managing project.
+
+  ```sh
+  npm run rebuild:index -- review-notes --project ~/work/review
+  ```
+
+To disable embeddings, set `mode: off` and restart. Rebuild to discard vectors.
+
+For CLI commands and probes, use Node 24 and `npm ci`. The locked
+`@tobilu/qmd` 2.9.0 SDK needs the native `better-sqlite3`, `sqlite-vec`
+and `node-llama-cpp` dependencies even with vectors off. No QMD server
+is required. QMD stores FTS5 and vectors in one SQLite file. Chunks span
+352 code points with 32 overlapping.
+
+## Ranking and troubleshooting
+
+Reciprocal rank fusion (RRF) merges BM25, wiki link and optional vector
+rankings. Wiki traversal caps depth and node count. Each retriever's `top_k`
+limits candidates. Tool `top_k` or Pi `--top-k` overrides `retrieval.fused_top_k`.
+Tune these limits and `rrf_k` against your queries. Even unrelated notes
+can be nearest neighbors.
+
+| Symptom | Explanation or next step |
+| --- | --- |
+| Database unavailable | Wiki links can still return results. Reads never build an index. See [cache and reload behavior](ARCHITECTURE.md#configuration-and-caches). |
+| Vector results missing | Check `vectorError` (indexing) or `failures` (search) for profile, authorization, model or timeout errors. Search falls back to other enabled retrievers and never switches to a network provider automatically. |
+| Large builds time out | Increase `timeout_ms`. It limits query waiting and also applies to the SDK's entire embedding run. Native work may finish later. |
+| A citation omits the matching passage | Read the full note. Indexing takes up to 8,000 body characters. Answer context separately takes up to 6,000. |

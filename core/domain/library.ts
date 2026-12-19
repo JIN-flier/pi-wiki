@@ -6,7 +6,7 @@
  * construction: nothing in the read path holds a writer for it, so there is no
  * flag to forget and no mode to downgrade.
  */
-export type LibraryOrigin = "local" | "linked";
+export type LibraryOrigin = "local" | "linked" | "managed" | "registered";
 
 export interface LibraryRef {
   /** "local" for the project vault, else the label. */
@@ -22,6 +22,7 @@ export type LibraryIssueCode =
   | "CONFIG_UNREADABLE"
   | "CONFIG_INVALID"
   | "UNTRUSTED_PROJECT"
+  | "AMBIGUOUS_ENTITY"
   | "PATH_MISSING"
   | "NOT_A_VAULT"
   | "SCHEMA_INCOMPATIBLE"

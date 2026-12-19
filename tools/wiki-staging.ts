@@ -1,36 +1,37 @@
 /**
- * Ingest-facing tools: staging writes, read-only vault access, hybrid search for
- * dedupe decisions, commit, and index maintenance.
+ * Ingest-facing Pi tools over the public Core interface.
  *
- * Staging tools can only reach the run directory; publication is a separate
- * tool that re-runs lint before it writes anything.
+ * Every tool names a registered vault_label; every run-scoped tool also names
+ * the run_id Core returned from `wiki_ingest_next`. There is no active-run
+ * memory and no Vault root parameter.
  */
-import { join } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ServiceCache } from "../core/bootstrap/create-services.ts";
-import type { ChangeAction, ChangeKind } from "../core/ports/ingest-workspace.ts";
+import type { WikiCore } from "../core/application/core.ts";
 import type { PreparedRun } from "../core/application/ingest-service.ts";
-import type { KnowledgeType } from "../core/domain/knowledge.ts";
-import { isKnowledgeType } from "../core/domain/knowledge.ts";
-import { publishedVault, readPublished } from "../core/application/read-published.ts";
-import { renderMarkdown } from "../core/adapters/validation/frontmatter.ts";
+import { queryDiagnostics } from "../core/application/federated-query-service.ts";
+import { renderReadEntity } from "../core/application/read-published.ts";
 import { formatLintReport } from "./wiki-lint.ts";
+import { projectContextFrom } from "../commands/context.ts";
 
-const KINDS: ChangeKind[] = ["source", "knowledge", "map", "index"];
+const VAULT_LABEL = Type.String({ description: "Registered vault label from ~/.pi/pi-wiki.yaml" });
+const RUN_ID = Type.String({ description: "Run id returned by wiki_ingest_next; required for every run-scoped call" });
 
-export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): void {
+export function registerStagingTools(pi: ExtensionAPI, core: WikiCore): void {
   pi.registerTool({
     name: "wiki_stage_write",
     label: "Wiki Stage Write",
     description:
-      "Stage complete Markdown. The run supplies the source ID. For knowledge, pass the allocated or published ID and the note type. Pass target for a map. The index uses index.md. The first staged write sets the path.",
+      "Stage complete Markdown in an explicit run. Requires vault_label and run_id. The run supplies the source ID. For knowledge, pass the allocated or published ID and the note type. Pass target for a map. The index uses index.md. The first staged write sets the path.",
     promptSnippet: "wiki_stage_write stages one candidate Markdown file in the ingest run",
     promptGuidelines: [
       "Use wiki_stage_write for every candidate file; never edit published vault files during ingest.",
       "Use wiki_stage_write with action update only for notes that already exist in the vault.",
+      "Always pass both vault_label and run_id.",
     ],
     parameters: Type.Object({
+      vault_label: VAULT_LABEL,
+      run_id: RUN_ID,
       kind: Type.String({ description: "source, knowledge, map or index" }),
       action: Type.Optional(Type.String({ description: "create (default) or update" })),
       id: Type.Optional(Type.String({ description: "Allocated or published knowledge ID. A source ID must match the run." })),
@@ -43,30 +44,20 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
         }),
       ),
       content: Type.String({ description: "Complete Markdown file, including YAML frontmatter" }),
-      run_id: Type.Optional(Type.String({ description: "Ingest run id; defaults to the active run" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const kind = params.kind as ChangeKind;
-      if (!KINDS.includes(kind)) throw new Error(`kind must be one of ${KINDS.join(", ")}`);
-      const action = (params.action ?? "create") as ChangeAction;
-      if (action !== "create" && action !== "update") throw new Error("action must be create or update");
-      const type = params.type;
-      if (type !== undefined && !isKnowledgeType(type)) {
-        throw new Error("type must be concept, method, topic or question");
-      }
-      const change = await services.ingestService.stage(
-        {
-          kind,
-          action,
-          content: params.content,
-          ...(params.id ? { id: params.id } : {}),
-          ...(type !== undefined ? { type: type as KnowledgeType } : {}),
-          ...(params.target ? { target: params.target } : {}),
-          ...(params.slug ? { slug: params.slug } : {}),
-        },
-        params.run_id,
-      );
+      const change = await core.stageWrite({
+        vault_label: params.vault_label,
+        run_id: params.run_id,
+        kind: params.kind,
+        ...(params.action !== undefined ? { action: params.action } : {}),
+        content: params.content,
+        ...(params.id ? { id: params.id } : {}),
+        ...(params.type !== undefined ? { type: params.type } : {}),
+        ...(params.target ? { target: params.target } : {}),
+        ...(params.slug ? { slug: params.slug } : {}),
+        project: projectContextFrom(ctx),
+      });
       const lines = [
         `staged ${change.action} ${change.target}`,
         change.id ? `id: ${change.id}` : undefined,
@@ -80,30 +71,33 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_ingest_next",
     label: "Wiki Ingest Next",
     description:
-      "Advance the inbox batch: open a fresh staging run for the next new inbox file, or report that the batch is done. Call it after every successful wiki_commit.",
+      "Advance the inbox batch in an explicit vault: open a fresh staging run for the next new inbox file, or report that the batch is done. Returns vault_label and run_id.",
     promptSnippet: "wiki_ingest_next offers the next new inbox file once a commit has succeeded",
     promptGuidelines: [
       "Call wiki_ingest_next after wiki_commit succeeds, and repeat until it reports done.",
       "Treat every file wiki_ingest_next returns as a fresh unit: re-read the document and carry no facts, ids or subjects over from the previous file.",
+      "Keep the returned vault_label and run_id for every later tool call.",
     ],
-    parameters: Type.Object({}),
-    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const outcome = await services.ingestService.prepareNext();
+    parameters: Type.Object({ vault_label: VAULT_LABEL }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const outcome = await core.prepareNext({
+        vault_label: params.vault_label,
+        project: projectContextFrom(ctx),
+      });
       if (outcome.kind === "empty") {
         const { already_ingested, quarantined, unreadable } = outcome.plan;
         return {
           content: [
             {
               type: "text",
-              text: `done: no new inbox files (${already_ingested} already ingested, ${quarantined} quarantined, ${unreadable} unreadable)`,
+              text: `done: no new inbox files in ${outcome.vault_label} (${already_ingested} already ingested, ${quarantined} quarantined, ${unreadable} unreadable)`,
             },
           ],
-          details: { plan: outcome.plan },
+          details: { plan: outcome.plan, vault_label: outcome.vault_label },
         };
       }
       return {
-        content: [{ type: "text", text: identityBlock(outcome, services.stagingRoot) }],
+        content: [{ type: "text", text: identityBlock(outcome, outcome.vault_label) }],
         details: outcome,
       };
     },
@@ -113,24 +107,24 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_allocate_id",
     label: "Wiki Allocate Id",
     description:
-      "Allocate a stable knowledge ID. A slug gives a path preview. Pass the returned id as `id` to wiki_stage_write.",
+      "Allocate a stable knowledge ID in an explicit run. A slug gives a path preview. Pass the returned id as `id` to wiki_stage_write.",
     promptSnippet: "wiki_allocate_id reserves a knowledge id before the note exists",
     parameters: Type.Object({
+      vault_label: VAULT_LABEL,
+      run_id: RUN_ID,
       type: Type.String({ description: "Knowledge type: concept, method, topic, question" }),
       slug: Type.Optional(
         Type.String({ description: "English words for the file name, when the title has no Latin letters" }),
       ),
-      run_id: Type.Optional(Type.String()),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const type = params.type;
-      if (!isKnowledgeType(type)) throw new Error("type must be concept, method, topic or question");
-      const allocated = await services.ingestService.allocateKnowledgeId(
-        type,
-        params.run_id,
-        params.slug,
-      );
+      const allocated = await core.allocateId({
+        vault_label: params.vault_label,
+        run_id: params.run_id,
+        type: params.type,
+        ...(params.slug !== undefined ? { slug: params.slug } : {}),
+        project: projectContextFrom(ctx),
+      });
       return {
         content: [
           {
@@ -149,20 +143,21 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
   pi.registerTool({
     name: "wiki_stage_read",
     label: "Wiki Stage Read",
-    description: "Read back a staged candidate by target path or staged path.",
+    description: "Read back a staged candidate by target path or staged path. Requires vault_label and run_id.",
     parameters: Type.Object({
+      vault_label: VAULT_LABEL,
+      run_id: RUN_ID,
       target: Type.Optional(Type.String({ description: "Vault-relative target path, e.g. wiki/concepts/kn-motor-imagery-<tail>.md" })),
       path: Type.Optional(Type.String({ description: "Staged path inside the run, e.g. changes/wiki/..." })),
-      run_id: Type.Optional(Type.String()),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const content = params.path
-        ? await services.ingestService.readStage(params.path, params.run_id)
-        : params.target
-          ? await services.ingestService.readCandidateByTarget(params.target, params.run_id)
-          : null;
-      if (content === null) throw new Error("candidate not found; pass target or path");
+      const content = await core.stageRead({
+        vault_label: params.vault_label,
+        run_id: params.run_id,
+        ...(params.path !== undefined ? { path: params.path } : {}),
+        ...(params.target !== undefined ? { target: params.target } : {}),
+        project: projectContextFrom(ctx),
+      });
       return { content: [{ type: "text", text: content }], details: { found: true } };
     },
   });
@@ -170,11 +165,14 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
   pi.registerTool({
     name: "wiki_stage_list",
     label: "Wiki Stage List",
-    description: "List the candidates staged for the active ingest run, with action and target.",
-    parameters: Type.Object({ run_id: Type.Optional(Type.String()) }),
+    description: "List the candidates staged for an explicit run, with action and target. Requires vault_label and run_id.",
+    parameters: Type.Object({ vault_label: VAULT_LABEL, run_id: RUN_ID }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const result = await services.ingestService.listStage(params.run_id);
+      const result = await core.stageList({
+        vault_label: params.vault_label,
+        run_id: params.run_id,
+        project: projectContextFrom(ctx),
+      });
       const lines = [`run ${result.run_id} (${result.status})`];
       for (const change of result.changes) {
         lines.push(`${change.action} ${change.kind} ${change.target}${change.id ? ` id=${change.id}` : ""}`);
@@ -188,29 +186,33 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_search",
     label: "Wiki Search",
     description:
-      "Hybrid search over published knowledge and sources (BM25 + wiki relation walk, fused with RRF). Use it to find evidence for answering user questions, or find existing notes before creating a new one.",
+      "Hybrid search over one labelled vault's published knowledge and sources (BM25 + wiki relation walk, fused with RRF). Use it to find evidence for answering user questions, or find existing notes before creating a new one.",
     promptSnippet: "wiki_search finds published knowledge and sources for answering user questions and checking existing notes before creating new ones.",
     parameters: Type.Object({
+      vault_label: VAULT_LABEL,
       query: Type.String({ description: "Topic or keywords" }),
-      top_k: Type.Optional(Type.Number({ description: "How many fused hits to return" })),
+      top_k: Type.Optional(Type.Integer({ minimum: 1, description: "How many fused hits to return" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const result = await services.queryService.query(params.query, { topK: params.top_k });
+      const result = await core.search({
+        vault_label: params.vault_label,
+        query: params.query,
+        ...(params.top_k !== undefined ? { top_k: params.top_k } : {}),
+        project: projectContextFrom(ctx),
+      });
       const lines = result.hits.map(
         (hit) =>
           `${hit.rank}. [${hit.entityType}] ${hit.id} | ${String(
             hit.metadata?.title ?? "",
-          )} | via ${hit.retrievedBy.join(",")}${hit.snippet ? `\n   ${hit.snippet}` : ""}`,
+          )} | library=${hit.library} | via ${hit.retrievedBy.join(",")}${hit.snippet ? `\n   ${hit.snippet}` : ""}`,
       );
-      if (result.failures.length > 0) {
-        const label = result.status === "failed" ? "Retrieval unavailable" : "Retrieval degraded";
-        const reasons = result.failures.map(({ retriever, message }) => `${retriever}: ${message}`);
-        lines.unshift(`${label}. ${reasons.join("; ")}`);
-      }
+      const { warnings, status } = queryDiagnostics(result);
+      if (status === "ok" && !lines.length) lines.push("no matches");
+      if (status === "degraded") warnings.unshift("Retrieval degraded.");
+      lines.unshift(...result.notices, ...warnings, ...result.ambiguities);
       return {
-        content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "no matches" }],
-        details: { status: result.status, hits: result.hits, failures: result.failures },
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: { status, hits: result.hits, reports: result.reports, library: params.vault_label },
       };
     },
   });
@@ -218,17 +220,23 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
   pi.registerTool({
     name: "wiki_read",
     label: "Wiki Read",
-    description: "Read one published entity by id or vault-relative path, including its frontmatter.",
+    description: "Read a published source or knowledge note by id or path. Use path alone for index.md or maps/<name>.md, or maps/ to list maps.",
     parameters: Type.Object({
+      vault_label: VAULT_LABEL,
       id: Type.Optional(Type.String()),
       path: Type.Optional(Type.String()),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const doc = await readPublished([publishedVault(services.vault)], params);
+      const result = await core.read({
+        vault_label: params.vault_label,
+        ...(params.id !== undefined ? { id: params.id } : {}),
+        ...(params.path !== undefined ? { path: params.path } : {}),
+        project: projectContextFrom(ctx),
+      });
+      const entity = result.entity;
       return {
-        content: [{ type: "text", text: renderMarkdown({ ...doc.frontmatter }, doc.body) }],
-        details: { path: doc.path },
+        content: [{ type: "text", text: renderReadEntity(entity) }],
+        details: { path: entity.path, library: result.library },
       };
     },
   });
@@ -237,17 +245,21 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_commit",
     label: "Wiki Commit",
     description:
-      "Validate the staged run and, only when lint passes, publish it: write files, copy the original, update the manifest and sync the index. The inbox file is left untouched. On lint errors it publishes nothing and returns the report.",
+      "Validate the staged run and, only when lint passes, publish it: write files, copy the original, update the manifest and sync the index. The inbox file is left untouched. Requires vault_label and run_id. On lint errors it publishes nothing and returns the report.",
     promptSnippet: "wiki_commit publishes a staged ingest run after lint passes",
     promptGuidelines: [
       "Use wiki_commit only after wiki_lint reports PASS on the staged run.",
       "When wiki_commit returns lint errors, fix the staged candidates with wiki_stage_write and try again.",
       "After wiki_commit succeeds, call wiki_ingest_next to move to the next inbox file.",
+      "Always pass both vault_label and run_id.",
     ],
-    parameters: Type.Object({ run_id: Type.Optional(Type.String()) }),
+    parameters: Type.Object({ vault_label: VAULT_LABEL, run_id: RUN_ID }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const result = await services.ingestService.commit(params.run_id);
+      const result = await core.commit({
+        vault_label: params.vault_label,
+        run_id: params.run_id,
+        project: projectContextFrom(ctx),
+      });
       if (!result.ok) {
         const report = result.report ? `\n\n${formatLintReport(result.report)}` : "";
         throw new Error(`commit refused (${result.status}): ${result.error ?? "lint failed"}${report}`);
@@ -266,11 +278,14 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
     name: "wiki_abandon",
     label: "Wiki Abandon Run",
     description:
-      "Discard unpublished staging. The inbox input and retained audit records stay in place. Recover pending transactions first.",
-    parameters: Type.Object({ run_id: Type.Optional(Type.String()) }),
+      "Discard unpublished staging for an explicit run. Requires vault_label and run_id. The inbox input and retained audit records stay in place. Recover pending transactions first.",
+    parameters: Type.Object({ vault_label: VAULT_LABEL, run_id: RUN_ID }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const result = await services.ingestService.abandon(params.run_id);
+      const result = await core.abandon({
+        vault_label: params.vault_label,
+        run_id: params.run_id,
+        project: projectContextFrom(ctx),
+      });
       return {
         content: [{ type: "text", text: `abandoned run ${result.run_id}` }],
         details: result,
@@ -281,16 +296,17 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
   pi.registerTool({
     name: "wiki_index",
     label: "Wiki Index",
-    description: "Maintain the rebuildable search index: sync from Markdown or rebuild it from scratch.",
+    description: "Maintain the rebuildable search index of an explicit managed vault_label: sync from Markdown or rebuild it from scratch.",
     parameters: Type.Object({
+      vault_label: VAULT_LABEL,
       action: Type.Optional(Type.String({ description: "sync (default) or rebuild" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const services = await cache.get(ctx);
-      const status =
-        params.action === "rebuild"
-          ? await services.indexService.rebuild()
-          : await services.indexService.sync();
+      const status = await core.index({
+        vault_label: params.vault_label,
+        ...(params.action !== undefined ? { action: params.action as "sync" | "rebuild" } : {}),
+        project: projectContextFrom(ctx),
+      });
       return {
         content: [
           { type: "text", text: `index ${params.action ?? "sync"}: ${status.documents} documents${status.vectorError ? " (vector unavailable: " + status.vectorError + ")" : ""}` },
@@ -301,16 +317,17 @@ export function registerStagingTools(pi: ExtensionAPI, cache: ServiceCache): voi
   });
 }
 
-function identityBlock(run: PreparedRun, stagingRoot: string): string {
+function identityBlock(run: PreparedRun, vaultLabel: string): string {
   return [
+    `vault_label: ${vaultLabel}`,
     `run_id: ${run.run_id}`,
     `source_id: ${run.source_id}`,
     `input: ${run.input_path}`,
     `original_file: ${run.input_original_name}`,
     `sha256: ${run.input_sha256}`,
-    `staging: ${join(stagingRoot, `ingest-${run.run_id}`)}`,
+    `staging: ingest-${run.run_id}`,
     `remaining: ${run.remaining}`,
     ``,
-    `A fresh unit: read this document yourself and follow the same skill order as the first file.`,
+    `Follow the wiki-ingest skill for this file. Pass vault_label and run_id on run-scoped calls.`,
   ].join("\n");
 }

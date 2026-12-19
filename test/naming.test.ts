@@ -56,7 +56,7 @@ test("a stem parses back to its prefix, slug and tail", () => {
   assert.equal(stemBelongsToId(stem, newKnowledgeId(), "kn"), false);
 });
 
-test("the legacy name that was the whole id is gone, not accepted alongside", () => {
+test("a full id alone is not a valid stem", () => {
   const id = newKnowledgeId();
   assert.equal(parseEntityStem(id), null);
   assert.equal(stemBelongsToId(id, id, "kn"), false);
@@ -125,8 +125,6 @@ test("source notes keep the original next to a readable note name", () => {
   assert.equal(stemBelongsToId(stem, id, "src"), true);
 });
 
-const MIGRATE_HINT = `run: node scripts/migrate-filenames.ts ${VAULT} --apply`;
-
 test("a real vault on disk matches the contract", (t) => {
   if (!VAULT) {
     t.skip("set PI_WIKI_REAL_VAULT to check a published vault");
@@ -146,12 +144,12 @@ test("a real vault on disk matches the contract", (t) => {
       const body = readFileSync(join(abs, name), "utf8");
       const id = /^id:\s*(\S+)$/m.exec(body)?.[1] ?? "";
       const parsed = parseEntityStem(stem);
-      assert.ok(parsed, `${dir}/${name} does not parse; ${MIGRATE_HINT}`);
-      assert.ok(parsed.slug, `${dir}/${name} has no readable slug; ${MIGRATE_HINT}`);
+      assert.ok(parsed, `${dir}/${name} does not parse`);
+      assert.ok(parsed.slug, `${dir}/${name} has no readable slug`);
       assert.equal(
         stemBelongsToId(stem, id, "kn"),
         true,
-        `${dir}/${name} does not belong to ${id}; ${MIGRATE_HINT}`,
+        `${dir}/${name} does not belong to ${id}`,
       );
       assert.ok(statSync(join(abs, name)).isFile());
       checked.push(`${type}/${name}`);

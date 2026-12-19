@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { writeJsonAtomic } from "../atomic-json.ts";
+import { assertConfinedAbsoluteSync } from "../../bootstrap/paths.ts";
 import type { IngestLedger, IngestLedgerData, LedgerEntry } from "../../ports/ingest-ledger.ts";
 
 const VERSION = 1;
@@ -24,13 +25,16 @@ const ledgerSchema = Type.Object({
 
 export class IngestLedgerJson implements IngestLedger {
   private readonly file: string;
+  private readonly root: string;
 
   constructor(root: string, fileName = ".wiki/ingest-ledger.json") {
+    this.root = root;
     this.file = join(root, fileName);
   }
 
   async load(): Promise<IngestLedgerData> {
     try {
+      assertConfinedAbsoluteSync(this.root, this.file, "ledger path");
       const parsed: unknown = JSON.parse(await readFile(this.file, "utf8"));
       if (!Value.Check(ledgerSchema, parsed)) throw new Error("invalid ledger format");
       return parsed;
@@ -71,6 +75,7 @@ export class IngestLedgerJson implements IngestLedger {
   }
 
   private async save(data: IngestLedgerData): Promise<void> {
+    assertConfinedAbsoluteSync(this.root, this.file, "ledger path");
     await writeJsonAtomic(this.file, { ...data, updated_at: new Date().toISOString() });
   }
 }

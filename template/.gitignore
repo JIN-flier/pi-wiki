@@ -1,6 +1,5 @@
 # Rebuildable derived data: Markdown is the source of truth.
 .wiki/index.db
 .wiki/index.db-*
-.wiki/previous-index-*/
 .wiki/staging/
 .wiki/transactions/
