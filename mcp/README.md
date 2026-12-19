@@ -1,66 +1,50 @@
 # pi-wiki over MCP
 
 One background process serves the Streamable HTTP MCP endpoint over the same
-public Core business interface the Pi extension and maintenance scripts use.
+public Core business interface the Pi extension and maintenance scripts use, so
+any MCP client can search, read, ingest, lint, publish and maintain the same
+knowledge bases Pi uses.
 
-```sh
-node mcp/serve-http.ts
-```
+## Connect in three steps
+
+1. Create `~/.pi/pi-wiki.yaml` with at least one vault label (an empty
+   `vaults: {}` registry is valid):
+
+   ```yaml
+   version: 1
+   server:
+     port: 43127
+   vaults:
+     review-notes:
+       path: ~/work/review/knowledge
+     shared:
+       path: ~/knowledge/shared
+   ```
+
+2. Start the server without arguments:
+
+   ```sh
+   node mcp/serve-http.ts
+   ```
+
+3. Point any MCP client at the endpoint:
+
+   ```json
+   {
+     "mcpServers": {
+       "pi-wiki": {
+         "url": "http://127.0.0.1:43127/mcp"
+       }
+     }
+   }
+   ```
 
 The endpoint is fixed at `http://127.0.0.1:43127/mcp`. Change the port in
 `~/.pi/pi-wiki.yaml` (`server.port`, 1 to 65535) and restart the process.
-The first start requires a valid `~/.pi/pi-wiki.yaml`; an empty `vaults: {}`
-registry is valid. Start the server without arguments.
+The first start requires a valid `~/.pi/pi-wiki.yaml`.
 
-## Configuration
-
-User-level `~/.pi/pi-wiki.yaml`:
-
-```yaml
-version: 1
-server:
-  port: 43127
-vaults:
-  review-notes:
-    path: ~/work/review/knowledge
-  shared:
-    path: ~/knowledge/shared
-```
-
-Labels match `[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?`. Paths may be absolute,
-`~/...`, or relative to the YAML file's directory; arbitrary environment
-variables are not expanded. Duplicate or nested real vault roots are rejected.
-Unknown fields, duplicate keys and wrong types are rejected. An invalid edit
-keeps the last valid snapshot in memory and is reported; a running server is
-never rebound to a new port automatically. The server detects content changes
-before every operation by hashing the file bytes, not mtime or size.
-
-Client config:
-
-```json
-{
-  "mcpServers": {
-    "pi-wiki": {
-      "url": "http://127.0.0.1:43127/mcp"
-    }
-  }
-}
-```
-
-## Trust model
-
-MCP does not identify a project. It does not use tokens, OAuth, client names,
-Roots, session IDs, the server working directory or directory ownership to
-derive permissions. Any client that can reach the endpoint can directly call
-any registered `vault_label`, including maintenance and index operations, and
-can call `wiki_write_init` to create a vault in any directory allowed by the
-local initialization rules. Clients configured to use a project enforce its
-`managed-vaults` and `linked-vaults` rules locally. The server cannot
-enforce these rules.
-
-The server still enforces path checks, run ownership, transaction consistency,
-index safety and remote embedding host authorization. An application cannot
-isolate a process running with the same shell user permissions.
+Discover registered vaults through the `wiki://libraries` resource, then call
+the tools below with an explicit `vault_label`.
 
 ## Tools and resource
 
@@ -108,6 +92,44 @@ no session or run state between HTTP requests. Save `(vault_label, run_id)` from
 `wiki_write_ingest_next`; after a disconnect, use the same pair for stage, lint,
 commit or abandon. A run id belonging to another vault is rejected. If the pair
 is lost, the run cannot be guessed back; ask the operator.
+
+## Trust model
+
+MCP does not identify a project. It does not use tokens, OAuth, client names,
+Roots, session IDs, the server working directory or directory ownership to
+derive permissions. Any client that can reach the endpoint can directly call
+any registered `vault_label`, including maintenance and index operations, and
+can call `wiki_write_init` to create a vault in any directory allowed by the
+local initialization rules. Clients configured to use a project enforce its
+`managed-vaults` and `linked-vaults` rules locally. The server cannot
+enforce these rules.
+
+The server still enforces path checks, run ownership, transaction consistency,
+index safety and remote embedding host authorization. An application cannot
+isolate a process running with the same shell user permissions.
+
+## Configuration
+
+User-level `~/.pi/pi-wiki.yaml`:
+
+```yaml
+version: 1
+server:
+  port: 43127
+vaults:
+  review-notes:
+    path: ~/work/review/knowledge
+  shared:
+    path: ~/knowledge/shared
+```
+
+Labels match `[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?`. Paths may be absolute,
+`~/...`, or relative to the YAML file's directory; arbitrary environment
+variables are not expanded. Duplicate or nested real vault roots are rejected.
+Unknown fields, duplicate keys and wrong types are rejected. An invalid edit
+keeps the last valid snapshot in memory and is reported; a running server is
+never rebound to a new port automatically. The server detects content changes
+before every operation by hashing the file bytes, not mtime or size.
 
 ## Protocol and transport
 

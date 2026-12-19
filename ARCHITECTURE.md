@@ -1,3 +1,19 @@
+# Architecture
+
+This document is for contributors and operators. If you only want to use
+pi-wiki, read [README.md](README.md) first.
+
+## Shape of the system
+
+Three adapters — the Pi extension, the background Streamable HTTP MCP server and
+the maintenance CLIs in `scripts/` — all call one Core business interface
+(`core/application/core.ts`). Only the Pi adapter keeps host types. Core owns
+configuration reads and writes, locks, cache invalidation and business errors
+(`core/domain/errors.ts`); the Markdown vault, staging workspace, JSON
+manifest/journal/ledger, QMD SQLite index and the BM25/Wiki/vector retrievers
+live behind ports as adapters. Markdown stays the only source of truth: the
+manifest and the index are derived and rebuildable.
+
 ## Repository layout
 
 ```text
@@ -47,8 +63,7 @@ CLI lint/rebuild  ──┘   prepareNext, allocateId, stageWrite, stageRead, st
 
 Adapters receive only the `WikiCore` interface. They never import
 `create-services.ts`, `MarkdownVault`, manifest, ledger, journal or indexer, and
-never write config files. Core owns all configuration reads/writes, locks, cache
-invalidation and business errors (`core/domain/errors.ts`).
+never write config files.
 
 ## Configuration and snapshots
 

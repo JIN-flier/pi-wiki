@@ -4,6 +4,16 @@ A Markdown-first personal knowledge base for Pi and MCP clients. Ingest one
 document at a time, extract structured knowledge, publish it through a
 recoverable commit, and answer questions from hybrid retrieval.
 
+## What you get
+
+| You want to | pi-wiki gives you |
+| --- | --- |
+| Turn documents into structured notes | one inbox document per run, staged candidates gated by a deterministic lint check, and an idempotent commit that never moves or deletes the inbox file |
+| Keep the vault yours | Markdown is the only source of truth; the manifest and the SQLite index are derived and rebuildable with `npm run rebuild:index -- <label>` |
+| Answer questions with citations | hybrid retrieval over published notes and sources — BM25, wiki links and optional multilingual vectors fused with RRF — where every result names its source library |
+| Work across several vaults | a strict global label → path registry plus per-project `managed-vaults` / `linked-vaults` lists that never store paths |
+| Use it outside Pi | the same Core business interface behind one background Streamable HTTP MCP server |
+
 Markdown is the only source of truth. The manifest and the SQLite index are
 derived and rebuildable. Pi, the local maintenance scripts and the background
 HTTP MCP server all call the same Core business interface.
@@ -58,6 +68,67 @@ node scripts/init-vault.ts <label> <path> [--project <dir>]
 Project-local discovery of `.pi/extensions/pi-wiki.ts` requires project trust
 (`pi --approve`, or `/trust` once). `pi -e ./index.ts` needs neither.
 
+## Everyday usage
+
+### The ingest loop
+
+1. `/wiki-ingest [vault_label]` (or the `wiki_ingest_next` tool) opens the next
+   unclaimed inbox file and returns `vault_label` and `run_id`.
+2. `wiki_allocate_id` reserves a knowledge id in that run and `wiki_stage_write`
+   stages one candidate Markdown file. Every run-scoped tool takes both
+   `vault_label` and `run_id`.
+3. `wiki_lint` with `scope: staged` checks the run while you edit individual
+   files; with `scope: vault` it checks a whole published vault.
+4. `wiki_commit` re-runs lint and only then publishes: it writes files, copies
+   the original, updates the manifest and syncs the index. The inbox file is
+   left untouched.
+5. `wiki_abandon` discards a run's unpublished staging.
+6. The index can lag behind freshly published Markdown; `npm run rebuild:index
+   -- <label>` refreshes it.
+
+### Asking questions
+
+`/wiki-query <question> [--top-k N]` fuses search results from every managed and
+linked label, builds cited context and asks the agent to answer. Results and
+citations name the source library; the same id with different content in two
+libraries is reported as ambiguous.
+
+### Pi surfaces
+
+| Pi surface | What it does |
+| --- | --- |
+| `/wiki-init <vault_label> <vault_path>` | Core init with the current project context: creates the vault, updates the global registry and adds the label once to `managed-vaults`. No model call. |
+| `/wiki-ingest [vault_label]` | Opens the next unclaimed inbox run for a managed vault. With several managed vaults the label is required. Returns `vault_label` and `run_id`. |
+| `/wiki-query <question> [--top-k N]` | Fuses search results from every managed and linked label, builds cited context and asks the agent to answer. Results and citations name the source library; the same id with different content in two libraries is reported as ambiguous. |
+
+### Pi tools
+
+Pi tools require an explicit `vault_label`; run-scoped tools also require the
+`run_id` Core returned. Tools never accept a vault root path.
+
+| Pi tool | Purpose |
+| --- | --- |
+| `wiki_search` | Hybrid search over one labelled vault's published content |
+| `wiki_read` | Read a published source or knowledge note by ID or path. Use `path` alone with the label to read `index.md` or `maps/<name>.md`, or list maps with `maps/`. |
+| `wiki_allocate_id` | Allocate a knowledge ID in an explicit run |
+| `wiki_stage_write` | Stage one candidate into an explicit run |
+| `wiki_stage_read` / `wiki_stage_list` | Read back candidates of an explicit run |
+| `wiki_lint` | `scope: staged` (needs `run_id`) or `scope: vault` (needs only `vault_label`); never modifies files |
+| `wiki_ingest_next` | Open the next unclaimed inbox file or report `done`; returns `vault_label` and `run_id` |
+| `wiki_commit` | Re-run lint, then publish, update manifest and sync index; leaves inbox untouched |
+| `wiki_abandon` | Discard a run's unpublished staging |
+| `wiki_index` | `sync` or `rebuild` the rebuilt index of a managed vault |
+
+The MCP server exposes the same business arguments under `wiki_read_*` and
+`wiki_write_*` names; see [mcp/README.md](mcp/README.md).
+
+## Retrieval
+
+BM25 and wiki links answer questions without any model. Optional multilingual
+vectors are configured per vault and require an explicitly authorised host
+profile. See [RETRIEVAL.md](RETRIEVAL.md) for the config block, local and remote
+profiles, index building and diagnostics.
+
 ## Configuration
 
 ### User-level registry (`~/.pi/pi-wiki.yaml`)
@@ -107,33 +178,6 @@ Keep `vault.root` at `.` and the content directories at `inbox`, `sources`,
 `wiki` and `maps`. You can move `paths.staging`, `paths.transactions` and
 `index.database` within the vault. The caller's `top_k` or `--top-k` overrides
 `retrieval.fused_top_k`.
-
-## Commands and tools
-
-| Pi surface | What it does |
-| --- | --- |
-| `/wiki-init <vault_label> <vault_path>` | Core init with the current project context: creates the vault, updates the global registry and adds the label once to `managed-vaults`. No model call. |
-| `/wiki-ingest [vault_label]` | Opens the next unclaimed inbox run for a managed vault. With several managed vaults the label is required. Returns `vault_label` and `run_id`. |
-| `/wiki-query <question> [--top-k N]` | Fuses search results from every managed and linked label, builds cited context and asks the agent to answer. Results and citations name the source library; the same id with different content in two libraries is reported as ambiguous. |
-
-Pi tools require an explicit `vault_label`; run-scoped tools also require the
-`run_id` Core returned. Tools never accept a vault root path.
-
-| Pi tool | Purpose |
-| --- | --- |
-| `wiki_search` | Hybrid search over one labelled vault's published content |
-| `wiki_read` | Read a published source or knowledge note by ID or path. Use `path` alone with the label to read `index.md` or `maps/<name>.md`, or list maps with `maps/`. |
-| `wiki_allocate_id` | Allocate a knowledge ID in an explicit run |
-| `wiki_stage_write` | Stage one candidate into an explicit run |
-| `wiki_stage_read` / `wiki_stage_list` | Read back candidates of an explicit run |
-| `wiki_lint` | `scope: staged` (needs `run_id`) or `scope: vault` (needs only `vault_label`); never modifies files |
-| `wiki_ingest_next` | Open the next unclaimed inbox file or report `done`; returns `vault_label` and `run_id` |
-| `wiki_commit` | Re-run lint, then publish, update manifest and sync index; leaves inbox untouched |
-| `wiki_abandon` | Discard a run's unpublished staging |
-| `wiki_index` | `sync` or `rebuild` the rebuilt index of a managed vault |
-
-The MCP server exposes the same business arguments under `wiki_read_*` and
-`wiki_write_*` names; see [mcp/README.md](mcp/README.md).
 
 ## Initialisation
 

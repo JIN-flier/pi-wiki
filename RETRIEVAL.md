@@ -1,20 +1,14 @@
 # Chinese and bilingual retrieval
 
+Retrieval in pi-wiki fuses BM25, wiki links and optional multilingual vectors.
+It works with no model at all; a model only adds cross-language matching.
+
 Use Node 24 and `npm ci`. The locked `@tobilu/qmd` 2.9.0 SDK uses native
 `better-sqlite3`, `sqlite-vec` and `node-llama-cpp` packages. Keep platform
 dependencies installed even if embeddings are disabled. No QMD server is
 required.
 
-## Build the index
-
-Run `npm run rebuild:index -- <vault_label>` from the owning project. Search
-does not create an index. Wiki can still answer when the database is unavailable.
-
-A vault's config change invalidates its cached container; a registry label
-remap invalidates the old mapping and a waiting operation re-reads config
-before writing. Read-only search/read/lint never triggers transaction recovery,
-content repair or index rebuild; QMD may still update its SQLite cache/journal
-files, which is distinct from vault content bytes.
+## Do you need a model?
 
 BM25 and Wiki work without a model. To match another language, add an alias
 such as `aliases: ["transaction rollback"]` to a Chinese note, or
@@ -22,11 +16,13 @@ such as `aliases: ["transaction rollback"]` to a Chinese note, or
 terms or aliases, BM25 cannot translate. Related notes can still appear
 through Wiki links.
 
-## Choose a model
+## Choose a mode
 
-Merge this block into `.wiki/config.yaml`. The default mode is `off`.
-The other modes are `local` and `remote`. The profile name refers to
-`PI_WIKI_MODEL_PROFILES` in the Pi, MCP or rebuild process environment.
+The default mode is `off`. The other modes are `local` and `remote`. The
+profile name refers to `PI_WIKI_MODEL_PROFILES` in the Pi, MCP or rebuild
+process environment.
+
+Merge this block into `.wiki/config.yaml`:
 
 ```yaml
 retrieval:
@@ -39,6 +35,19 @@ retrieval:
   fusion:
     rrf_k: 60
 ```
+
+## Build the index
+
+Run `npm run rebuild:index -- <vault_label>` from the owning project. Search
+does not create an index. Wiki can still answer when the database is unavailable.
+
+A vault's config change invalidates its cached container; a registry label
+remap invalidates the old mapping and a waiting operation re-reads config
+before writing. Read-only search/read/lint never triggers transaction recovery,
+content repair or index rebuild; QMD may still update its SQLite cache/journal
+files, which is distinct from vault content bytes.
+
+## Local embeddings
 
 For local inference, supply a trusted multilingual GGUF file on the host.
 The following example uses Qwen3-Embedding-0.6B Q4_K_M from
@@ -59,6 +68,8 @@ and closes each store afterwards. The process defaults to
 `QMD_EMBED_PARALLELISM=1` and `QMD_EMBED_CONTEXT_SIZE=512` unless set before
 SDK import. These controls do not guarantee a 1 GiB ceiling.
 
+## Remote embeddings
+
 For remote inference, explicitly authorize the canonical path of each vault.
 Use `mode: remote` and `profile: approved` in that vault's config. Selecting a
 `vault_label` never grants remote egress: the host profile must name the real
@@ -77,7 +88,7 @@ linked project. Never grant it to a vault whose content or questions must stay
 local. A vault cannot set the endpoint or key. Bump `revision` when the
 deployment changes and rebuild. Restart the host to revoke access.
 
-## Diagnostics
+## Diagnostics and limits
 
 - The SDK stores FTS5 and vectors in one SQLite file. Indexing uses up to
   8,000 body characters per document. Chunks span 352 code points with 32
