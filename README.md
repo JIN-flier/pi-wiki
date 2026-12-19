@@ -129,9 +129,10 @@ Lint exits with status 1 on vault or configuration errors. Rebuild refreshes
 the SQLite search index from Markdown. See [Architecture](ARCHITECTURE.md)
 for recovery, concurrency and tests.
 
-To install from a checkout, use `pi install ./`. Pi needs project trust
-(`pi --approve` or `/trust` once) to discover `.pi/extensions/pi-wiki.ts`.
-Load the extension directly with `pi -e ./index.ts` to skip discovery.
+To install from a checkout, use `pi install ./`. The package declares
+`./index.ts` as its extension entry in `package.json`; no project-local
+`.pi/extensions/pi-wiki.ts` file is required. Alternatively, load the extension
+directly with `pi -e ./index.ts`.
 
 ## Acknowledgments
 

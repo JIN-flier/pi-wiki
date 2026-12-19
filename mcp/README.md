@@ -11,7 +11,7 @@ read and maintain every registered vault and initialize new ones.
 ## Connect and search
 
 1. Use **Node 24+** and run `npm ci` in the pi-wiki checkout. If Pi already
-   created [`~/.pi/pi-wiki.yaml`](../README.md#global-registry), keep it.
+   created [`~/.pi/pi-wiki.yaml`](../README.md#global-registry-config), keep it.
    Otherwise create that file before starting the server.
 
    ```yaml
@@ -83,16 +83,24 @@ Brackets mark optional fields. See the [Pi equivalents](../skills/wiki/SKILL.md#
 | `wiki_write_stage_write` | `run_id`, `kind`, `content`, `[action]`, `[id]`, `[type]`, `[target]`, `[slug]` |
 | `wiki_write_stage_read` | `run_id` and either `target` or `path` |
 | `wiki_write_stage_list` | `run_id` |
-| `wiki_write_lint` | `scope: staged` (default) with `run_id`, or `scope: vault` without it. Optional `target` array. |
+| `wiki_write_lint` | `scope: staged` (default) with `run_id`, or `scope: vault` without it. Optional `target` array limits staged checks only; vault lint ignores it. |
 | `wiki_write_commit` | `run_id` |
 | `wiki_write_abandon` | `run_id` |
 | `wiki_write_index` | `[action]`, either `sync` (default) or `rebuild` |
+
+For `wiki_write_stage_write`, additional requirements depend on `kind`:
+
+- `knowledge`: pass `id` and `type`. For a new note, use the allocated ID
+  and matching type; for an update, keep the published ID and type.
+- `map`: pass `target` for the map candidate.
+- `source`: the run supplies the source ID; if you pass `id`, it must match.
+- `index`: the target is `index.md`.
 
 ## Trust and project access
 
 Standalone clients use the user's label directly. If none is specified,
 offer choices from `wiki://libraries` or ask the user. Only clients configured
-for a project read and enforce [`.pi/pi-wiki.json`](../README.md#project-access).
+for a project read and enforce [`.pi/pi-wiki.json`](../README.md#project-access-config).
 
 MCP has no project identity or authentication. Tokens, OAuth, client names,
 Roots, session IDs, working directories and directory ownership grant no
@@ -105,7 +113,7 @@ any directory allowed by the [local init rules](../ARCHITECTURE.md#initializatio
 It updates the global registry without guessing a project from the server
 directory or its parents. Success reports `verified: true` and project
 status `no-project-context`. Label or path conflicts return `isError: true`.
-To add project access, use [`/wiki-init`](../README.md#work-with-multiple-vaults) or the
+To add project access, use [`/wiki-init`](../README.md#pi-extension-commands) or the
 [local CLI](../README.md#local-maintenance) with the same label and path.
 
 ## HTTP behavior and probes
