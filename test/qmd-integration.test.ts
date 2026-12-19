@@ -39,7 +39,6 @@ test("linked queries preserve QMD index content and reject stale hits before own
   assert.equal(before.documents.length, 2);
   assert.deepEqual(before.vectors, [], "vectors are disabled by default");
   const linked = await createQueryContainer({ id: "other", origin: "linked", root, label: "other" });
-  t.after(() => linked.close());
   const search = async (question: string) => {
     const result = await linked.retrieval.retrieve(question);
     assert.deepEqual(result.failures, []);
@@ -77,13 +76,9 @@ test("search degrades and writers preserve an unrecognized database", async (t) 
   }
   const before = await hashTree(root);
   const container = await createQueryContainer({ id: "old", origin: "linked", root, label: "old" });
-  try {
-    assert.equal(container.indexStatus, "unusable");
-    const result = await container.retrieval.retrieve("Recovery");
-    assert.deepEqual(result.hits[0]?.retrievedBy, ["wiki"]);
-  } finally {
-    container.close();
-  }
+  assert.equal(container.indexStatus, "unusable");
+  const result = await container.retrieval.retrieve("Recovery");
+  assert.deepEqual(result.hits[0]?.retrievedBy, ["wiki"]);
   assert.deepEqual(await hashTree(root), before);
   await assert.rejects(services.indexService.sync(), /Refusing to replace/);
   await assert.rejects(services.indexService.rebuild(), /Refusing to replace/);
@@ -91,7 +86,7 @@ test("search degrades and writers preserve an unrecognized database", async (t) 
 });
 
 test("missing local model configuration degrades only the vector channel", async (t) => {
-  const { root, cleanup } = await makeVault();
+  const { root, search, cleanup } = await makeVault();
   t.after(cleanup);
   await writeFile(join(root, ".wiki/config.yaml"), [
     "retrieval:",
@@ -105,14 +100,14 @@ test("missing local model configuration degrades only the vector channel", async
   const status = await services.indexService.rebuild();
   assert.equal(status.documents, 1);
   assert.match(status.vectorError ?? "", /host vector profile/);
-  const result = await services.queryService.query("rollback");
-  assert.equal(result.status, "degraded");
-  assert.deepEqual(result.failures.map((failure) => failure.retriever), ["vector"]);
+  const result = await search("rollback");
+  assert.equal(result.reports[0]?.status, "degraded");
+  assert.deepEqual(result.reports[0]?.failures?.map((failure) => failure.retriever), ["vector"]);
   assert.ok(result.hits.some((hit) => hit.id === doc.id && hit.retrievedBy.includes("bm25")));
 });
 
 test("sync replaces bilingual aliases in both directions without changing the note IDs", async (t) => {
-  const { root, services, cleanup } = await makeVault();
+  const { root, search, services, cleanup } = await makeVault();
   t.after(cleanup);
   const zh = note("事务回滚", "撤销未提交的修改");
   const en = note("Vector search", "Find similar documents");
@@ -120,8 +115,8 @@ test("sync replaces bilingual aliases in both directions without changing the no
   await services.indexService.sync();
   const aliases = [[zh, "transaction rollback"], [en, "向量检索"]] as const;
   const lexical = async (query: string) => {
-    const result = await services.queryService.query(query);
-    assert.deepEqual(result.failures, []);
+    const result = await search(query);
+    assert.equal(result.reports[0]?.status, "ok");
     return result.hits.filter(hit => hit.retrievedBy.includes("bm25")).map(hit => hit.id);
   };
   for (const [doc, alias] of aliases) {
@@ -155,19 +150,18 @@ test("index writes refuse a linked database or unsafe journal", async (t) => {
 });
 
 test("a long note gets one BM25 vote per term and cannot fill the candidate window", async (t) => {
-  const { root, services, cleanup } = await makeVault();
+  const { root, search, services, cleanup } = await makeVault();
   t.after(cleanup);
   const long = note("Retrieval", "quasar ".repeat(220) + "nebula");
   const short = note("Sky", "quasar nebula");
   await seedVault(root, [long, short], { index: false });
   await services.indexService.sync();
-  const result = await services.queryService.query("quasar nebula");
-  assert.deepEqual(result.failures, []);
+  const result = await search("quasar nebula");
+  assert.equal(result.reports[0]?.status, "ok");
   assert.equal(result.hits.length, 2);
   for (const hit of result.hits) assert.ok(hit.score !== undefined && hit.score >= 2 && hit.score < 3);
   await writeFile(join(root, ".wiki/config.yaml"), "retrieval: { retrievers: { bm25: { top_k: 2 } } }\n");
   const linked = await createQueryContainer({ id: "other", origin: "linked", root, label: "other" });
-  t.after(() => linked.close());
   const repeated = await linked.retrieval.retrieve("quasar");
   assert.equal(repeated.hits.length, 2);
 });

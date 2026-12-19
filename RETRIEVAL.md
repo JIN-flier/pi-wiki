@@ -87,10 +87,15 @@ is required. QMD stores FTS5 and vectors in one SQLite file. Chunks span
 ## Ranking and troubleshooting
 
 Reciprocal rank fusion (RRF) merges BM25, wiki link and optional vector
-rankings. Wiki traversal caps depth and node count. Each retriever's `top_k`
-limits candidates. Tool `top_k` or Pi `--top-k` overrides `retrieval.fused_top_k`.
-Tune these limits and `rrf_k` against your queries. Even unrelated notes
-can be nearest neighbors.
+rankings. BM25 and vector `top_k` limit their candidates. Wiki `top_k` caps
+the matching seed notes. The link walk follows at most two hops and returns
+up to `min(60, 3 × top_k)` nodes including seeds.
+
+Each vault contributes up to its own `retrieval.fused_top_k` results. When more
+than one vault opens, the merged list defaults to 10 results. Tool `top_k` or
+Pi `--top-k` overrides both fusion limits. For each displayed ID, Core checks
+the published versions in responding vaults for conflicts even when a copy
+fell below the ranking cutoff.
 
 | Symptom | Explanation or next step |
 | --- | --- |

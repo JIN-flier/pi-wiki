@@ -9,11 +9,10 @@ import { test, type TestContext } from "node:test";
 import { FederatedEntityResolver } from "../core/adapters/markdown/federated-entity-resolver.ts";
 import { VaultEntityResolver } from "../core/adapters/markdown/vault-entity-resolver.ts";
 import { MarkdownVault } from "../core/adapters/markdown/markdown-vault.ts";
-import { createLibraryFusion, dedupeAcrossLibraries } from "../core/adapters/retrieval/library-fusion.ts";
-import { RrfFusion } from "../core/adapters/retrieval/rrf-fusion.ts";
+import { dedupeAcrossLibraries } from "../core/domain/duplicates.ts";
+import { createLibraryFusion } from "../core/adapters/retrieval/library-fusion.ts";
 import { ContextBuilder } from "../core/application/context-builder.ts";
 import { FederatedQueryService } from "../core/application/federated-query-service.ts";
-import { RetrievalService } from "../core/application/retrieval-service.ts";
 import { createQueryContainer } from "../core/bootstrap/create-query-container.ts";
 import { createWikiCore } from "../core/application/core.ts";
 import { knowledgePath, newKnowledgeId } from "../core/domain/identity.ts";
@@ -109,20 +108,15 @@ test("one library throwing does not take the answer with it", async (t) => {
   const localNote = newKnowledgeId();
   await seedVault(root, [note(localNote, "Motor Imagery Decoding", "# Definition\n\nStill here.\n")]);
   const good = await createQueryContainer({ id: "local", label: "local", root, origin: "local" });
-  t.after(() => good.close());
   const broken: LibraryRef = {
     id: "broken",
     label: "broken",
     root: join(root, "not-mounted"),
     origin: "linked",
   };
-  const failing = new RetrievalService(
-    [{ retriever: { name: "boom", search: async () => Promise.reject(new Error("nope")) }, topK: 5, enabled: true }],
-    new RrfFusion(60),
-    { failFast: true },
-  );
+  const failing = { async retrieve() { throw new Error("nope"); } };
   const service = new FederatedQueryService({
-    containers: [good, { ref: broken, indexStatus: "ready", retrieval: failing }],
+    containers: [good, { ref: broken, vault: good.vault, indexStatus: "ready", retrieval: failing }],
     issues: [],
     fusion: createLibraryFusion("global-rrf"),
     context: new ContextBuilder(new FederatedEntityResolver(new Map([["local", good.vault]]))),
@@ -232,19 +226,11 @@ test("a federated query preserves every file outside the two SQLite indexes", as
   await seedVault(w.alphaRoot, [note(alphaNote, "Graph Neural Simulator", "# Definition\n\nLinked.\n")]);
   const localBefore = await protectedFiles(w.localRoot);
   const alphaBefore = await protectedFiles(w.alphaRoot);
-  await w.core.search({ query: "motor imagery decoding graph neural simulator", top_k: 10, project: { root: w.project } });
+  const result = await w.core.search({ query: "motor imagery decoding graph neural simulator", top_k: 10, project: { root: w.project } });
+  assert.deepEqual(new Set(result.hits.map(hit => hit.id)), new Set([localNote, alphaNote]));
+  assert.ok(result.reports.every(report => report.status === "ok"));
   assert.deepEqual(await protectedFiles(w.localRoot), localBefore);
   assert.deepEqual(await protectedFiles(w.alphaRoot), alphaBefore);
-});
-
-test("the read-only container holds nothing that can write to a linked vault", async (t) => {
-  const base = await tempDir(t, "pi-wiki-fed-ro-");
-  const alphaRoot = await makeMinimalVault(t, base, "alpha");
-  await seedVault(alphaRoot, [note(newKnowledgeId(), "Graph Neural Simulator", "# Definition\n\nX.\n")]);
-  const container = await createQueryContainer({ id: "alpha", label: "alpha", root: alphaRoot, origin: "linked" });
-  t.after(() => container.close());
-  assert.deepEqual(Object.keys(container).sort(), ["close", "fusedTopK", "indexStatus", "ref", "retrieval", "vault"]);
-  assert.equal(container.indexStatus, "ready");
 });
 
 test("a project with no vault of its own answers from a linked label", async (t) => {

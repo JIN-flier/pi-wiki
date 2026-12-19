@@ -38,8 +38,8 @@ try {
     assert.equal(status.documents, cases.length);
     let first = 0;
     for (const { id, query } of cases) {
-      const result = await service.queryService.query(query);
-      assert.deepEqual(result.failures, []);
+      const result = await vault.search(query);
+      assert.equal(result.reports[0]?.status, "ok");
       const hits = result.hits.map(h => ({ id: h.id, rank: h.rank, via: h.retrievedBy, score: h.score }));
       const citations = result.context.used.map(h => h.id);
       console.log(JSON.stringify({ query, expected: id, hits, citations }));

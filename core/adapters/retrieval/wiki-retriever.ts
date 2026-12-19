@@ -98,7 +98,7 @@ export class WikiRetriever implements Retriever {
           if (referrer && push(hopHit(referrer, depth, "backlink", library))) next.push(referrer);
         }
       }
-      frontier = dedupe(next);
+      frontier = next;
       if (frontier.length === 0) break;
     }
 
@@ -177,9 +177,4 @@ function firstBodyText(body: string): string {
     .replace(/\s+/g, " ")
     .trim();
   return text.length > 240 ? `${text.slice(0, 237)}...` : text;
-}
-
-function dedupe(notes: KnowledgeEntity[]): KnowledgeEntity[] {
-  const byId = new Map(notes.map((note) => [note.id, note]));
-  return [...byId.values()];
 }

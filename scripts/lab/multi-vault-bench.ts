@@ -19,10 +19,10 @@
  *
  *   node scripts/lab/multi-vault-bench.ts
  *
- * Vaults are rebuilt under `<tmp>/pi-wiki-lab/<pid>` on every run and left in
+ * Vaults are rebuilt under `<tmp>/pi-wiki-lab-*` on every run and left in
  * place so a reviewer can open them.
  */
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -33,17 +33,18 @@ import { FederatedQueryService } from "../../core/application/federated-query-se
 import { FederatedEntityResolver } from "../../core/adapters/markdown/federated-entity-resolver.ts";
 import { createLibraryFusion } from "../../core/adapters/retrieval/library-fusion.ts";
 import type { LibraryFusionName } from "../../core/ports/library-fusion.ts";
-import { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION, createServices } from "../../core/bootstrap/create-services.ts";
+import { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION } from "../../core/bootstrap/federation-defaults.ts";
+import { createServices } from "../../core/bootstrap/create-services.ts";
 import { createQueryContainer } from "../../core/bootstrap/create-query-container.ts";
 import type { QueryContainer } from "../../core/bootstrap/create-query-container.ts";
 import { knowledgePath } from "../../core/domain/identity.ts";
 import { federatedKey, type RetrievalHit } from "../../core/domain/retrieval.ts";
 import type { LibraryRef } from "../../core/domain/library.ts";
-import type { DuplicatePolicy } from "../../core/ports/library-fusion.ts";
+import type { DuplicatePolicy } from "../../core/domain/duplicates.ts";
 
 const TOP_K = 10;
 const REPETITIONS = 5;
-const LAB_ROOT = join(tmpdir(), "pi-wiki-lab", String(process.pid));
+const LAB_ROOT = await mkdtemp(join(tmpdir(), "pi-wiki-lab-"));
 
 /* ------------------------------------------------------------------ fusion */
 
@@ -174,9 +175,6 @@ interface Row {
 }
 
 async function main(): Promise<void> {
-  await rm(LAB_ROOT, { recursive: true, force: true });
-  await mkdir(LAB_ROOT, { recursive: true });
-
   const refs = await buildVaults();
   const containers = new Map<string, QueryContainer>();
   for (const ref of refs) containers.set(ref.id, await createQueryContainer(ref));
@@ -218,7 +216,6 @@ async function main(): Promise<void> {
   const lag = await indexLag(containers.get("big")!);
 
   print(rows, snapshotMs, lag, { vaults: refs.length, queries, changed });
-  for (const container of containers.values()) container.close();
 }
 
 /* ---------------------------------------------------------------- fixtures */

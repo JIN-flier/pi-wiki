@@ -49,7 +49,7 @@ async function prepare(t: TestContext, keep = false) {
     assert.equal(await readFile(original, "utf8"), input);
     assert.equal(await readFile(index, "utf8"), "after\n");
   }
-  return { services, root, id, ingest, inbox, staged, index, original, backup, journal, interrupt };
+  return { search: vault.search, services, root, id, ingest, inbox, staged, index, original, backup, journal, interrupt };
 }
 
 test("repeated publication failures preserve the first backup and rollback restores bytes", async (t) => {
@@ -215,7 +215,7 @@ for (const keep of [true, false]) {
 
   for (const recovered of [true, false]) {
     test(`index retry survives restart with keep=${keep}, recovered=${recovered}`, async (t) => {
-      const { root, services, id, ingest, inbox, interrupt, original } = await prepare(t, keep);
+      const { search, root, services, id, ingest, inbox, interrupt, original } = await prepare(t, keep);
       services.indexService.sync = async () => { throw new Error("offline"); };
       if (recovered) {
         await interrupt();
@@ -230,7 +230,7 @@ for (const keep of [true, false]) {
       const reopened = await createServices({ root });
       try {
         assert.deepEqual((await reopened.ingestService.recover()).index_retried, [id]);
-        const query = await reopened.queryService.query("Narwhal");
+        const query = await search("Narwhal");
         assert.ok(query.hits.some(hit => hit.retrievedBy.includes("bm25")));
         assert.deepEqual(await reopened.listRuns(), []);
         assert.equal(Boolean(await reopened.journal.read(id)), keep);

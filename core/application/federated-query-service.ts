@@ -4,12 +4,14 @@
  * Each library is asked in parallel and reports for itself, so one missing
  * index or one throwing retriever degrades one library instead of the answer.
  */
+import { isDeepStrictEqual } from "node:util";
+import type { VaultReader } from "../ports/vault-repository.ts";
 import type { BuiltContext, ContextBuilder } from "./context-builder.ts";
 import type { RetrievalResult, RetrievalService, RetrieverFailure } from "./retrieval-service.ts";
-import { dedupeAcrossLibraries } from "../adapters/retrieval/library-fusion.ts";
+import { dedupeAcrossLibraries, type DuplicatePolicy } from "../domain/duplicates.ts";
 import type { LibraryIssue, LibraryRef } from "../domain/library.ts";
-import { DEFAULT_FUSED_TOP_K, type RetrievalHit } from "../domain/retrieval.ts";
-import type { DuplicatePolicy, LibraryFusion, LibraryList } from "../ports/library-fusion.ts";
+import { DEFAULT_FUSED_TOP_K, hitKey, type RetrievalHit } from "../domain/retrieval.ts";
+import type { LibraryFusion, LibraryList } from "../ports/library-fusion.ts";
 
 /** Thrown when the project offers nothing to answer from. */
 export const NO_LIBRARY_MESSAGE = "no library is available for this project";
@@ -24,6 +26,7 @@ export interface LibraryReport {
 
 export interface FederatedQueryResult {
   question: string;
+  ambiguities: string[];
   hits: RetrievalHit[];
   context: BuiltContext;
   reports: LibraryReport[];
@@ -33,9 +36,10 @@ export interface FederatedQueryResult {
 /** What the service needs from a container: reads, and the index's own state. */
 export interface QueryableLibrary {
   ref: LibraryRef;
+  vault: VaultReader;
   indexStatus: "ready" | "missing" | "unusable";
   indexMessage?: string;
-  retrieval: RetrievalService;
+  retrieval: Pick<RetrievalService, "retrieve">;
 }
 
 export interface FederatedQueryServiceOptions {
@@ -60,7 +64,7 @@ export class FederatedQueryService {
 
     const topK = options.topK ?? this.options.fusedTopK ?? DEFAULT_FUSED_TOP_K;
     const settled = await Promise.allSettled(
-      containers.map((container) => container.retrieval.retrieve(question, { topK })),
+      containers.map((container) => container.retrieval.retrieve(question, options)),
     );
 
     const lists: LibraryList[] = [];
@@ -96,8 +100,34 @@ export class FederatedQueryService {
     const built = await context.build(question, hits, {
       ...(answered.length >= 2 ? { libraries: reportLines(answered, issues) } : {}),
     });
-    return { question, hits, context: built, reports, issues };
+    const ambiguities = await findAmbiguities(containers, hits, answered);
+    return { question, hits, context: built, reports, issues, ambiguities };
   }
+}
+
+async function findAmbiguities(containers: QueryableLibrary[], hits: RetrievalHit[], answered: LibraryReport[]) {
+  if (answered.length < 2 || !hits.length) return [];
+  const active = new Set(answered.map(report => report.library.id));
+  const wanted = new Set(hits.map(hitKey));
+  const versions = new Map<string, { body: string; frontmatter: object; labels: string[]; differs: boolean }>();
+  for (const { ref, vault } of containers) {
+    if (!active.has(ref.id)) continue;
+    const { knowledge, sources } = await vault.snapshot();
+    for (const entity of [...knowledge, ...sources]) {
+      const key = hitKey({ id: entity.id, entityType: entity.frontmatter.type === "source" ? "source" : "knowledge" });
+      if (!wanted.has(key)) continue;
+      const { body, frontmatter } = entity;
+      const seen = versions.get(key);
+      if (!seen) {
+        versions.set(key, { body, frontmatter, labels: [ref.label], differs: false });
+      } else if (!seen.labels.includes(ref.label)) {
+        seen.labels.push(ref.label);
+        seen.differs ||= seen.body !== body || !isDeepStrictEqual(seen.frontmatter, frontmatter);
+      }
+    }
+  }
+  return [...versions].filter(([, v]) => v.differs).map(([key, v]) =>
+    `AMBIGUOUS_SELECTION: ${key} differs between libraries ${v.labels.join(", ")}; use an explicit vault_label to read it`);
 }
 
 export function queryDiagnostics({ issues, reports }: FederatedQueryResult) {

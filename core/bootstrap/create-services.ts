@@ -17,11 +17,7 @@ import { loadSchemas } from "../adapters/validation/schema-validator.ts";
 import { IndexService } from "../application/index-service.ts";
 import { IngestService } from "../application/ingest-service.ts";
 import { LintService } from "../application/lint-service.ts";
-import { ContextBuilder } from "../application/context-builder.ts";
 import { publishedVault } from "../application/read-published.ts";
-import { QueryService } from "../application/query-service.ts";
-import { VaultEntityResolver } from "../adapters/markdown/vault-entity-resolver.ts";
-import { createRetrieval } from "./create-query-container.ts";
 import { assertConfinedAbsoluteSync } from "./paths.ts";
 import { loadConfig, type WikiConfig } from "./config.ts";
 import type { IngestState, IngestWorkspace } from "../ports/ingest-workspace.ts";
@@ -38,7 +34,6 @@ export interface WikiServices {
   indexService: IndexService;
   lintService: LintService;
   ingestService: IngestService;
-  queryService: QueryService;
   openWorkspace(runId: string): Promise<IngestWorkspace | null>;
   listRuns(): Promise<string[]>;
   stagingRoot: string;
@@ -101,12 +96,6 @@ export async function createServices(options: {
     },
   );
 
-  const retrieval = createRetrieval(config, root, label, published);
-  const queryService = new QueryService(
-    retrieval,
-    new ContextBuilder(new VaultEntityResolver(label, published)),
-  );
-
   return {
     root,
     label,
@@ -119,12 +108,9 @@ export async function createServices(options: {
     indexService,
     lintService,
     ingestService,
-    queryService,
     openWorkspace,
     listRuns,
     stagingRoot,
     close: () => indexer.close(),
   };
 }
-
-export { DEFAULT_DUPLICATE_POLICY, DEFAULT_LIBRARY_FUSION } from "./federation-defaults.ts";

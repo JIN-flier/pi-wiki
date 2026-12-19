@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { RetrievalService } from "../core/application/retrieval-service.ts";
 import { queryTerms } from "../core/adapters/retrieval/text-analyzer.ts";
 import { RrfFusion } from "../core/adapters/retrieval/rrf-fusion.ts";
 import { knowledgePath, newKnowledgeId, newSourceId, sourceDocPath } from "../core/domain/identity.ts";
@@ -72,10 +73,8 @@ test("bm25 and wiki retrievers fuse without losing provenance", async (t) => {
   ]);
   await vault.services.indexService.sync();
 
-  const result = await vault.services.queryService.query("neural relational inference graph", {
-    topK: 10,
-  });
-  assert.deepEqual(result.failures, []);
+  const result = await vault.search("neural relational inference graph", 10);
+  assert.equal(result.reports[0]?.status, "ok");
   const ids = result.hits.map((hit) => hit.id);
   assert.ok(ids.includes(conceptId), ids.join(","));
 
@@ -103,64 +102,25 @@ test("disabling a retriever still answers from the other one", async (t) => {
   await seed(vault.root, [{ path: sourceDocPath(sourceId), content: SOURCE_DOC }]);
   await vault.services.indexService.sync();
 
-  const { QmdRetriever } = await import("../core/adapters/qmd/qmd-retriever.ts");
-  const { ContextBuilder } = await import("../core/application/context-builder.ts");
-  const { QueryService } = await import("../core/application/query-service.ts");
-  const { RetrievalService } = await import("../core/application/retrieval-service.ts");
-  const { VaultEntityResolver } = await import("../core/adapters/markdown/vault-entity-resolver.ts");
-  const dbPath = join(vault.root, ".wiki/index.db");
-  const query = new QueryService(
-    new RetrievalService(
-      [
-        {
-          retriever: new QmdRetriever(dbPath, vault.services.vault, vault.root, 10),
-          topK: 10,
-          enabled: true,
-        },
-        { retriever: fakeRetriever("unused", []), topK: 10, enabled: false },
-      ],
-      new RrfFusion(60),
-      { fusedTopK: 5 },
-    ),
-    new ContextBuilder(new VaultEntityResolver("local", vault.services.vault)),
-  );
-  const result = await query.query("Neural Relational Inference", { topK: 5 });
-  assert.deepEqual(result.failures, []);
-  assert.ok(result.hits.some((hit) => hit.id === sourceId));
+  await writeFile(join(vault.root, ".wiki/config.yaml"), "retrieval: { retrievers: { wiki: { enabled: false } } }");
+  const result = await vault.search("Neural Relational Inference", 5);
+  assert.equal(result.reports[0]?.status, "ok");
+  assert.deepEqual(result.hits.find(hit => hit.id === sourceId)?.retrievedBy, ["bm25"]);
 });
 
-test("a new retriever plugs in without touching the query service", async (t) => {
-  const vault = await makeVault();
-  t.after(() => vault.cleanup());
-  await seed(vault.root, [{ path: knowledgePath("concept", conceptId), content: CONCEPT_DOC }]);
+test("retrieval preserves provenance and reports a failed retriever", async () => {
+  const retrieval = new RetrievalService([
+    { retriever: fakeRetriever("test", [conceptId]), topK: 5 },
+  ], new RrfFusion());
+  const result = await retrieval.retrieve("anything");
+  assert.deepEqual(result.hits.map(h => [h.id, h.retrievedBy, h.rank]), [[conceptId, ["test"], 1]]);
 
-  const { ContextBuilder } = await import("../core/application/context-builder.ts");
-  const { QueryService } = await import("../core/application/query-service.ts");
-  const { RetrievalService } = await import("../core/application/retrieval-service.ts");
-  const { VaultEntityResolver } = await import("../core/adapters/markdown/vault-entity-resolver.ts");
-  const resolver = new VaultEntityResolver("local", vault.services.vault);
-  const query = new QueryService(
-    new RetrievalService(
-      [{ retriever: fakeRetriever("test", [conceptId]), topK: 5, enabled: true }],
-      new RrfFusion(60),
-      { fusedTopK: 5 },
-    ),
-    new ContextBuilder(resolver),
-  );
-  const result = await query.query("anything", { topK: 5 });
-  assert.equal(result.hits.length, 1);
-  assert.deepEqual(result.hits[0]?.retrievedBy, ["test"]);
-  assert.equal(result.hits[0]?.rank, 1);
-
-  const failing = new QueryService(
-    new RetrievalService(
-      [{ retriever: { name: "boom", search: async () => Promise.reject(new Error("nope")) }, topK: 5, enabled: true }],
-      new RrfFusion(60),
-    ),
-    new ContextBuilder(resolver),
-  );
-  const degraded = await failing.query("anything");
-  assert.equal(degraded.hits.length, 0);
+  const failing = new RetrievalService([
+    { retriever: { name: "boom", search: async () => { throw new Error("nope"); } }, topK: 5 },
+  ], new RrfFusion());
+  const degraded = await failing.retrieve("anything");
+  assert.equal(degraded.status, "failed");
+  assert.deepEqual(degraded.hits, []);
   assert.equal(degraded.failures[0]?.retriever, "boom");
 });
 
@@ -175,7 +135,7 @@ test("index sync follows markdown and drops deleted notes", async (t) => {
   await seed(vault.root, [{ path: knowledgePath("concept", conceptId), content: updated }]);
   await vault.services.indexService.sync();
 
-  const result = await vault.services.queryService.query("Renamed Relational Model", { topK: 5 });
+  const result = await vault.search("Renamed Relational Model", 5);
   assert.ok(result.hits.some((hit) => hit.id === conceptId));
 
   await rm(join(vault.root, knowledgePath("concept", conceptId)));
@@ -247,14 +207,14 @@ test("Chinese words rank by coverage, with current Markdown as the only snippet 
     summary: "预测明天的天气", body: "预测降水概率。",
   });
   await seed(vault.root, [{ path, content: note }, { path: knowledgePath("method", methodId), content: other }]);
-  const { indexService, queryService } = vault.services;
+  const { indexService } = vault.services;
   await indexService.sync();
-  const result = await queryService.query("如何用图神经网络预测轨迹？");
-  assert.deepEqual(result.failures, []);
+  const result = await vault.search("如何用图神经网络预测轨迹？");
+  assert.equal(result.reports[0]?.status, "ok");
   assert.equal(result.hits[0]?.id, conceptId);
   assert.deepEqual(result.hits[0]?.retrievedBy, ["bm25", "wiki"]);
   assert.equal(result.hits[0]?.snippet, "图神经网络可以预测粒子运动轨迹");
   assert.match(result.context.text, /预测来自图上的消息传递/);
   await seed(vault.root, [{ path, content: note.replace("图神经网络", "物理模型") }]);
-  assert.deepEqual((await queryService.query("神经网络")).hits, [], "obsolete content is not exposed before sync");
+  assert.deepEqual((await vault.search("神经网络")).hits, [], "obsolete content is not exposed before sync");
 });

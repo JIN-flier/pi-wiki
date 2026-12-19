@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createWikiCore, type SearchResult } from "../../core/application/core.ts";
+import { writeRegistry } from "./core.ts";
 import { createServices, type WikiServices } from "../../core/bootstrap/create-services.ts";
 import { newKnowledgeId, sourceDocPath, knowledgePath } from "../../core/domain/identity.ts";
 import type { KnowledgeType } from "../../core/domain/knowledge.ts";
@@ -9,12 +11,16 @@ import type { KnowledgeType } from "../../core/domain/knowledge.ts";
 export interface TestVault {
   root: string;
   services: WikiServices;
+  search(query: string, topK?: number): Promise<SearchResult>;
   writeInbox(name: string, content: string): Promise<string>;
   cleanup(): Promise<void>;
 }
 
 export async function makeVault(): Promise<TestVault> {
-  const root = await mkdtemp(join(tmpdir(), "pi-wiki-test-"));
+  const home = await mkdtemp(join(tmpdir(), "pi-wiki-test-"));
+  const root = join(home, "vault");
+  await writeRegistry(home, { local: root });
+  const core = createWikiCore({ home });
   // `.wiki/config.yaml` is what makes the directory a vault a reader will open;
   // schema version 1 is the default, so the rest of the config stays implied.
   await mkdir(join(root, ".wiki"), { recursive: true });
@@ -23,6 +29,7 @@ export async function makeVault(): Promise<TestVault> {
   return {
     root,
     services,
+    search: (query, top_k) => core.search({ vault_label: "local", query, top_k }),
     async writeInbox(name, content) {
       await mkdir(join(root, "inbox"), { recursive: true });
       const path = join(root, "inbox", name);
@@ -31,7 +38,8 @@ export async function makeVault(): Promise<TestVault> {
     },
     async cleanup() {
       services.close();
-      await rm(root, { recursive: true, force: true });
+      core.close();
+      await rm(home, { recursive: true, force: true });
     },
   };
 }

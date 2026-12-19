@@ -1,17 +1,9 @@
-/**
- * Libraries: the vaults one question may be answered from.
- *
- * A project has at most one vault of its own and any number of vaults it links
- * to from `<config-dir>/pi-wiki.json`. A linked vault is read-only by
- * construction: nothing in the read path holds a writer for it, so there is no
- * flag to forget and no mode to downgrade.
- */
 export type LibraryOrigin = "local" | "linked" | "managed" | "registered";
 
 export interface LibraryRef {
-  /** "local" for the project vault, else the label. */
+  /** Stable lookup key within the query. */
   id: string;
-  /** Citation name. `basename(root)` unless the config sets one. */
+  /** Registered label used in citations. */
   label: string;
   /** Absolute. */
   root: string;
@@ -35,10 +27,4 @@ export interface LibraryIssue {
   root: string;
   code: LibraryIssueCode;
   message: string;
-}
-
-export interface LibrarySet {
-  local: LibraryRef | null;
-  linked: LibraryRef[];
-  issues: LibraryIssue[];
 }

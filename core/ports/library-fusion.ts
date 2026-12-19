@@ -26,6 +26,3 @@ export interface LibraryFusion {
 }
 
 export type LibraryFusionName = "global-rrf" | "normalized-score";
-
-/** What to do when two libraries hold what looks like the same note. */
-export type DuplicatePolicy = "keep-all" | "merge-title";

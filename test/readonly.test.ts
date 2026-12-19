@@ -119,8 +119,7 @@ test("read container exposes published snapshots without arbitrary file access o
   const root = await makeMinimalVault(t, base, "vault");
   const doc = note("Narwhal");
   await seedVault(root, [doc], { index: false });
-  const container = await createReadContainer("test", root);
-  t.after(() => container.close());
+  const container = await createReadContainer(root);
   const { knowledge } = await container.vault.snapshot();
   assert.deepEqual(knowledge.map((entry) => entry.id), [doc.id]);
   for (const method of ["read", "publish", "remove", "copyIntoVault"]) {

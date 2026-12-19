@@ -56,6 +56,29 @@ test("each library keeps its own text and citation when two notes share an id", 
     assert.match(block ?? "", hit.library === "local" ? /Local observation/ : /Linked observation/);
   }
   assert.ok(result.ambiguities.some((line) => line.includes(id)));
+  const first = await core.search({ query: "Narwhal", project: { root: project }, top_k: 1 });
+  assert.equal(first.hits.length, 1);
+  assert.deepEqual(first.ambiguities, result.ambiguities);
+});
+
+test("federation respects each vault's limit regardless of order, and explicit top_k wins", async (t) => {
+  const { home, root, core } = await world(t);
+  const other = await makeMinimalVault(t, home, "other");
+  await writeRegistry(home, { test: root, other });
+  for (const [dir, limit] of [[root, 1], [other, 3]] as const) {
+    await writeFile(join(dir, ".wiki/config.yaml"), JSON.stringify({ retrieval: { fused_top_k: limit } }));
+    await seedVault(dir, [note("one"), note("two"), note("three")]);
+  }
+  for (const vault_labels of [["test", "other"], ["other", "test"]]) {
+    const input = { query: "Narwhal", vault_labels };
+    const { hits } = await core.search(input);
+    assert.deepEqual(hits.map(h => h.library).sort(), ["other", "other", "other", "test"]);
+    assert.equal((await core.search({ ...input, top_k: 5 })).hits.length, 5);
+  }
+  await rm(root, { recursive: true });
+  const degraded = await core.search({ query: "Narwhal", vault_labels: ["test", "other"] });
+  assert.equal(degraded.issues.length, 1);
+  assert.deepEqual(degraded.hits.map(hit => hit.library), ["other", "other", "other"]);
 });
 
 async function searchFixture(t: TestContext) {
@@ -123,6 +146,25 @@ test("a single vault keeps its own context budget and wiki traversal obeys maxNo
   assert.deepEqual(result.context.truncated, []);
   const wiki = new WikiRetriever(new MarkdownVault(root), { maxNodes: 1 });
   assert.equal((await wiki.search("Narwhal", { topK: 10 })).length, 1);
+});
+
+test("wiki top_k limits seeds and allows at most three nodes per seed slot", async (t) => {
+  const { root } = await world(t);
+  const seed = newKnowledgeId();
+  const related = Array.from({ length: 4 }, () => newKnowledgeId());
+  await seedVault(root, [
+    {
+      path: knowledgePath("concept", seed, "narwhal"),
+      content: knowledgeMarkdown({ id: seed, title: "Narwhal", type: "concept", sourceRefs: [], related }),
+    },
+    ...related.map(id => ({
+      path: knowledgePath("concept", id, "habitat"),
+      content: knowledgeMarkdown({ id, title: "Habitat", type: "concept", sourceRefs: [] }),
+    })),
+  ], { index: false });
+  const wiki = new WikiRetriever(new MarkdownVault(root));
+  const hits = await wiki.search("Narwhal", { topK: 1 });
+  assert.deepEqual(hits.map(hit => hit.id), [seed, related[0], related[1]]);
 });
 
 test("a server restart notice does not turn a successful empty search into a failure", async (t) => {

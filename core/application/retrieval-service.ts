@@ -14,7 +14,6 @@ import type { Retriever } from "../ports/retriever.ts";
 export interface RetrieverRegistration {
   retriever: Retriever;
   topK: number;
-  enabled: boolean;
 }
 
 export interface RetrieverFailure {
@@ -30,8 +29,6 @@ export interface RetrievalResult {
 
 export interface RetrievalServiceOptions {
   fusedTopK?: number;
-  /** Fail the whole query when one retriever throws, instead of degrading. */
-  failFast?: boolean;
 }
 
 export class RetrievalService {
@@ -50,25 +47,21 @@ export class RetrievalService {
   }
 
   async retrieve(question: string, options: { topK?: number } = {}): Promise<RetrievalResult> {
-    const enabled = this.retrievers.filter((registration) => registration.enabled);
-    if (enabled.length === 0) throw new Error("no retriever is enabled");
+    if (this.retrievers.length === 0) throw new Error("no retriever is enabled");
 
     const failures: RetrieverFailure[] = [];
     const settled = await Promise.allSettled(
-      enabled.map(async ({ retriever, topK }) => retriever.search(question, { topK })),
+      this.retrievers.map(async ({ retriever, topK }) => retriever.search(question, { topK })),
     );
 
     const resultSets: RetrievalHit[][] = [];
     settled.forEach((outcome, index) => {
-      const name = enabled[index]?.retriever.name ?? "unknown";
+      const name = this.retrievers[index]?.retriever.name ?? "unknown";
       if (outcome.status === "fulfilled") {
         resultSets.push(outcome.value);
         return;
       }
       failures.push({ retriever: name, message: messageOf(outcome.reason) });
-      if (this.options.failFast) {
-        throw new Error(`retriever ${name} failed: ${messageOf(outcome.reason)}`);
-      }
     });
 
     if (resultSets.length === 0) return { status: "failed", hits: [], failures };

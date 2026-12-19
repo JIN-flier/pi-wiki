@@ -11,15 +11,13 @@
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ContextBuilder } from "./context-builder.ts";
-import { FederatedQueryService, type FederatedQueryResult } from "./federated-query-service.ts";
-import { findPublishedEntity, readPublished, type ReadEntity } from "./read-published.ts";
+import { searchLibraries } from "../bootstrap/search.ts";
+import type { FederatedQueryResult } from "./federated-query-service.ts";
+import { readPublished, type ReadEntity } from "./read-published.ts";
 import { runInit, type InitResult } from "./vault-init.ts";
 import { createReadContainer, type ReadContainer } from "../bootstrap/create-read-container.ts";
 import { createServices, type WikiServices } from "../bootstrap/create-services.ts";
 import { loadConfig } from "../bootstrap/config.ts";
-import { createLibraryFusion } from "../adapters/retrieval/library-fusion.ts";
-import { FederatedEntityResolver } from "../adapters/markdown/federated-entity-resolver.ts";
 import { withLocks } from "../bootstrap/lock.ts";
 import {
   canonicalizePath,
@@ -35,17 +33,12 @@ import {
   type ProjectAccessKind,
 } from "../bootstrap/project-config.ts";
 import { RegistryStore, type RegistrySnapshot } from "../bootstrap/registry.ts";
-import {
-  DEFAULT_DUPLICATE_POLICY,
-  DEFAULT_LIBRARY_FUSION,
-  FEDERATED_TOTAL_CHARS,
-} from "../bootstrap/federation-defaults.ts";
 import { WikiError } from "../domain/errors.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { isReadableVault } from "../domain/vault-layout.ts";
-import type { LibraryIssue, LibraryRef } from "../domain/library.ts";
-import type { RetrievalHit } from "../domain/retrieval.ts";
+import type { LibraryIssue } from "../domain/library.ts";
+import type { QueryContainer } from "../bootstrap/create-query-container.ts";
 import type { ChangeAction, ChangeKind, StagedChange } from "../ports/ingest-workspace.ts";
 import type { LintReport } from "./lint-service.ts";
 import type { CommitResult, PrepareOutcome } from "./ingest-service.ts";
@@ -90,7 +83,6 @@ export interface SearchInput {
 export interface SearchResult extends FederatedQueryResult {
   labels: string[];
   notices: string[];
-  ambiguities: string[];
 }
 
 export interface ReadInput {
@@ -164,26 +156,16 @@ export interface WikiCore {
   close(): void;
 }
 
-interface WriteEntry {
-  kind: "write";
+interface CacheMetadata {
   label: string;
   root: string;
   configHash: string;
-  services: WikiServices;
   users: number;
   retired: boolean;
 }
 
-interface ReadEntry {
-  kind: "read";
-  label: string;
-  root: string;
-  configHash: string;
-  container: ReadContainer;
-  users: number;
-  retired: boolean;
-}
-
+type WriteEntry = CacheMetadata & { kind: "write"; services: WikiServices };
+type ReadEntry = CacheMetadata & { kind: "read"; container: ReadContainer };
 type CacheEntry = WriteEntry | ReadEntry;
 
 function sha256(text: string | Buffer): string {
@@ -267,9 +249,7 @@ class Core implements WikiCore {
       throw new WikiError("INVALID_INPUT", "top_k must be a positive integer");
     }
     const scope = input.project ? await this.projectScope(input.project) : null;
-    const registryResult = await this.refreshRegistry();
-    let snapshot = registryResult.snapshot;
-    const notices = [...registryResult.notices, ...this.portNotices(snapshot)];
+    const notices: string[] = [];
 
     let labels: string[];
     if (input.vault_label !== undefined || input.vault_labels !== undefined) {
@@ -280,9 +260,6 @@ class Core implements WikiCore {
       if (labels.length === 0) throw new WikiError("INVALID_INPUT", "vault_labels must not be empty");
       if (new Set(labels).size !== labels.length) {
         throw new WikiError("AMBIGUOUS_SELECTION", "vault_labels contains a duplicate label");
-      }
-      if (scope) {
-        for (const label of labels) assertLabelAccess(scope, label, "read");
       }
     } else if (scope) {
       if (!scope.config) {
@@ -300,58 +277,21 @@ class Core implements WikiCore {
     }
 
     if (labels.length === 0) throw new WikiError("UNKNOWN_LIBRARY", "no available library to answer from");
-    for (const label of labels) {
-      if (!snapshot.config.vaults[label]) {
-        throw new WikiError(
-          "UNKNOWN_LIBRARY",
-          `unknown vault label "${label}"; known labels: ${Object.keys(snapshot.config.vaults).join(", ") || "(none)"}`,
-        );
-      }
-    }
-
-    const lockTargets: string[] = [];
-    for (const label of labels) {
-      const root = snapshot.canonical[label];
-      if (root) lockTargets.push(root);
-    }
-
-    return withLocks(lockTargets, async () => {
-      // Re-read configuration and project scope after waiting for every lock.
-      const refreshed = await this.refreshRegistry();
-      snapshot = refreshed.snapshot;
-      if (scope) {
-        const scopeAgain = await this.projectScope(input.project!);
-        for (const label of labels) assertLabelAccess(scopeAgain, label, "read");
-      }
-      for (const label of labels) {
-        const beforeRoot = lockTargets[labels.indexOf(label)];
-        const afterRoot = snapshot.canonical[label];
-        if (!afterRoot || afterRoot !== beforeRoot) {
-          throw new WikiError(
-            "CONFLICT",
-            `vault label "${label}" was remapped while waiting for its lock; retry the operation`,
-          );
-        }
-      }
-      this.pruneCaches(snapshot);
-
-      const containers: Array<{ label: string; entry: ReadEntry; ref: LibraryRef }> = [];
+    return this.withVaultLocks(labels, scope, "read", async (snapshot, currentScope, warnings) => {
+      notices.push(...warnings);
+      const containers: QueryContainer[] = [];
       const issues: LibraryIssue[] = [];
       const releases: Array<() => void> = [];
       try {
         for (const label of labels) {
           const root = snapshot.canonical[label]!;
           try {
-            const entry = await this.acquireRead(label, root);
+            const entry = await this.acquire("read", label, root);
             releases.push(() => this.release(entry));
-            const origin = scope?.config
-              ? scope.config.managed.includes(label) ? "managed" : "linked"
+            const origin = currentScope?.config
+              ? currentScope.config.managed.includes(label) ? "managed" : "linked"
               : "registered";
-            containers.push({
-              label,
-              entry,
-              ref: { id: label, label, root, origin },
-            });
+            containers.push(entry.container.forQuery({ id: label, label, root, origin }));
           } catch (error) {
             issues.push({
               root: snapshot.config.vaults[label]?.path ?? label,
@@ -361,35 +301,12 @@ class Core implements WikiCore {
           }
         }
 
-        const queryable = containers.map(({ entry, ref }) => ({
-          ref,
-          indexStatus: entry.container.indexStatus,
-          ...(entry.container.indexMessage ? { indexMessage: entry.container.indexMessage } : {}),
-          retrieval: entry.container.retrieval,
-        }));
-        const vaultMap = new Map(containers.map(({ label, entry }) => [label, entry.container.vault]));
-        const service = new FederatedQueryService({
-          containers: queryable,
-          issues,
-          fusion: createLibraryFusion(DEFAULT_LIBRARY_FUSION),
-          context: new ContextBuilder(new FederatedEntityResolver(vaultMap), {
-            totalChars: containers.length > 1 ? FEDERATED_TOTAL_CHARS : undefined,
-          }),
-          duplicatePolicy: DEFAULT_DUPLICATE_POLICY,
-          fusedTopK: containers[0]?.entry.container.fusedTopK,
-        });
-        const result = await service.query(input.query, { topK: input.top_k });
-        const ambiguities = await findAmbiguities(containers, result.hits);
-        return {
-          ...result,
-          labels,
-          notices,
-          ambiguities,
-        };
+        const result = await searchLibraries(containers, issues, input.query, input.top_k);
+        return { ...result, labels, notices };
       } finally {
         for (const release of releases.reverse()) release();
       }
-    }, { stateDir: this.stateDir });
+    });
   }
 
   async read(input: ReadInput): Promise<ReadResult> {
@@ -408,7 +325,7 @@ class Core implements WikiCore {
     if (!root) {
       throw new WikiError("CONFLICT", `init verification failed: label "${input.vault_label}" is not visible to Core`);
     }
-    const container = await this.acquireRead(input.vault_label, root);
+    const container = await this.acquire("read", input.vault_label, root);
     this.release(container);
     return result;
   }
@@ -526,11 +443,7 @@ class Core implements WikiCore {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const entry of this.cache.values()) {
-      entry.retired = true;
-      if (entry.users === 0) this.closeEntry(entry);
-    }
-    this.cache.clear();
+    for (const [key, entry] of this.cache) this.retire(key, entry);
   }
 
   // ----- internal ---------------------------------------------------------
@@ -658,7 +571,7 @@ class Core implements WikiCore {
   ): Promise<T> {
     const scope = project ? await this.projectScope(project) : null;
     return this.withVaultLocks([label], scope, "read", async (snapshot, current, notices) => {
-      const entry = await this.acquireRead(label, snapshot.canonical[label]!);
+      const entry = await this.acquire("read", label, snapshot.canonical[label]!);
       try {
         return await fn(entry, notices, current?.config?.linked.includes(label) ?? false);
       } finally {
@@ -674,7 +587,7 @@ class Core implements WikiCore {
   ): Promise<T> {
     const scope = project ? await this.projectScope(project) : null;
     return this.withVaultLocks([label], scope, "maintain", async snapshot => {
-      const entry = await this.acquireWrite(label, snapshot.canonical[label]!);
+      const entry = await this.acquire("write", label, snapshot.canonical[label]!);
       try {
         return await fn(entry);
       } finally {
@@ -696,123 +609,54 @@ class Core implements WikiCore {
   private pruneCaches(snapshot: RegistrySnapshot): void {
     for (const [key, entry] of this.cache) {
       if (snapshot.canonical[entry.label] !== entry.root) {
-        entry.retired = true;
-        this.cache.delete(key);
-        if (entry.users === 0) this.closeEntry(entry);
+        this.retire(key, entry);
       }
     }
   }
 
-  private async acquireRead(label: string, root: string): Promise<ReadEntry> {
-    const hash = await this.configHash(root);
-    const key = `read\0${label}\0${root}`;
+  private acquire(kind: "read", label: string, root: string): Promise<ReadEntry>;
+  private acquire(kind: "write", label: string, root: string): Promise<WriteEntry>;
+  private async acquire(kind: CacheEntry["kind"], label: string, root: string): Promise<CacheEntry> {
+    const configHash = await this.configHash(root);
+    const key = `${kind}\0${label}\0${root}`;
     const existing = this.cache.get(key);
-    if (existing && existing.kind === "read" && existing.configHash === hash && !existing.retired) {
+    if (existing?.configHash === configHash) {
       existing.users += 1;
       return existing;
     }
-    if (existing) {
-      existing.retired = true;
-      this.cache.delete(key);
-      if (existing.users === 0) this.closeEntry(existing);
-    }
-    let container: ReadContainer;
-    try {
-      container = await createReadContainer(label, root);
-    } catch (error) {
-      throw new WikiError(
-        "INVALID_CONFIG",
-        `cannot open vault "${label}" at ${root}: ${messageOf(error)}`,
-        { cause: error },
-      );
-    }
-    const entry: ReadEntry = { kind: "read", label, root, configHash: hash, container, users: 1, retired: false };
-    // A missing or unusable index is retried on the next query, after its owner
-    // may have rebuilt it; only a ready container is cached.
-    if (container.indexStatus === "ready") this.cache.set(key, entry);
-    return entry;
-  }
+    if (existing) this.retire(key, existing);
 
-  private async acquireWrite(label: string, root: string): Promise<WriteEntry> {
-    const hash = await this.configHash(root);
-    const key = `write\0${label}\0${root}`;
-    const existing = this.cache.get(key);
-    if (existing && existing.kind === "write" && existing.configHash === hash && !existing.retired) {
-      existing.users += 1;
-      return existing;
-    }
-    if (existing) {
-      existing.retired = true;
-      this.cache.delete(key);
-      if (existing.users === 0) this.closeEntry(existing);
-    }
-    let services: WikiServices;
+    const metadata = { label, root, configHash, users: 1, retired: false };
+    let entry: CacheEntry;
     try {
-      services = await createServices({ root, label, committedDir: join(this.stateDir, "committed") });
+      if (kind === "read") {
+        const container = await createReadContainer(root);
+        entry = { ...metadata, kind, container };
+        // Retry a missing or unusable index next time, after an owner rebuild.
+        if (container.indexStatus !== "ready") return entry;
+      } else {
+        const services = await createServices({ root, label, committedDir: join(this.stateDir, "committed") });
+        entry = { ...metadata, kind, services };
+      }
     } catch (error) {
-      throw new WikiError(
-        "INVALID_CONFIG",
-        `cannot open vault "${label}" at ${root}: ${messageOf(error)}`,
-        { cause: error },
-      );
+      throw new WikiError("INVALID_CONFIG", `cannot open vault "${label}" at ${root}: ${messageOf(error)}`, { cause: error });
     }
-    const entry: WriteEntry = { kind: "write", label, root, configHash: hash, services, users: 1, retired: false };
     this.cache.set(key, entry);
     return entry;
   }
 
+  private retire(key: string, entry: CacheEntry): void {
+    this.cache.delete(key);
+    entry.retired = true;
+    if (entry.users === 0) this.closeEntry(entry);
+  }
+
   private release(entry: CacheEntry): void {
-    entry.users = Math.max(0, entry.users - 1);
-    if (entry.users === 0) {
-      // If a newer entry with the same label/root replaced this one, close it.
-      const key = `${entry.kind}\0${entry.label}\0${entry.root}`;
-      const current = this.cache.get(key);
-      if (entry.retired || current !== entry) {
-        this.closeEntry(entry);
-        if (current === entry) this.cache.delete(key);
-      }
-    }
+    entry.users -= 1;
+    if (entry.users === 0 && entry.retired) this.closeEntry(entry);
   }
 
   private closeEntry(entry: CacheEntry): void {
     if (entry.kind === "write") entry.services.close();
-    else entry.container.close();
   }
-}
-
-async function findAmbiguities(
-  containers: Array<{ label: string; entry: ReadEntry }>,
-  hits: RetrievalHit[],
-): Promise<string[]> {
-  if (containers.length < 2) return [];
-  const byId = new Map<string, RetrievalHit[]>();
-  for (const hit of hits) {
-    const key = `${hit.entityType}:${hit.id}`;
-    const group = byId.get(key);
-    if (group) group.push(hit);
-    else byId.set(key, [hit]);
-  }
-  const warnings: string[] = [];
-  for (const [key, group] of byId) {
-    if (group.length < 2) continue;
-    const distinctLibraries = [...new Set(group.map((hit) => hit.library))];
-    if (distinctLibraries.length < 2) continue;
-    const versions = new Map<string, string[]>();
-    for (const hit of group) {
-      const container = containers.find((item) => item.label === hit.library);
-      if (!container) continue;
-      const entity = await findPublishedEntity(container.entry.container.vault, { id: hit.id });
-      if (!entity) continue;
-      const digest = sha256(JSON.stringify(entity.frontmatter) + "\0" + entity.body);
-      const list = versions.get(digest) ?? [];
-      list.push(hit.library);
-      versions.set(digest, list);
-    }
-    if (versions.size > 1) {
-      warnings.push(
-        `AMBIGUOUS_SELECTION: ${key} differs between libraries ${distinctLibraries.join(", ")}; use an explicit vault_label to read it`,
-      );
-    }
-  }
-  return warnings;
 }

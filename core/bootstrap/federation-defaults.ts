@@ -1,13 +1,5 @@
-/**
- * How a project answers across more than one vault, decided once.
- *
- * These live in a leaf module with no imports because two compositions read
- * them: the full service container the extension owns (`create-services.ts`),
- * and the read-only MCP server, whose module graph must not reach a writer.
- * Copying the numbers into the second reader would let them drift while both
- * still look right.
- */
-import type { DuplicatePolicy, LibraryFusionName } from "../ports/library-fusion.ts";
+import type { DuplicatePolicy } from "../domain/duplicates.ts";
+import type { LibraryFusionName } from "../ports/library-fusion.ts";
 
 /**
  * Fusion used when a project links other vaults.
