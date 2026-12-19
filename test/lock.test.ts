@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { listLockFiles, withLocks } from "../core/bootstrap/lock.ts";
@@ -62,6 +64,44 @@ test("a held lock serializes, a timeout never deletes it, and SIGKILL releases i
     ran = true;
   }, { stateDir, timeoutMs: 3000, pollMs: 10 });
   assert.equal(ran, true, "a dead holder's lock is reclaimed by pid proof");
+});
+
+test("a delayed reaper cannot open a gap in a replacement holder's lock", async (t) => {
+  const stateDir = await tempDir(t, "pi-wiki-lock-reap-");
+  const key = join(stateDir, "target");
+  const dead = await holdLock(t, stateDir, key);
+  dead.kill("SIGKILL");
+  await waitForExit(dead);
+  const [name] = await listLockFiles(stateDir);
+  assert.ok(name);
+  const dir = join(stateDir, "locks", name);
+
+  // Pause our first owner read after capturing the dead token. Let another
+  // process reclaim it and enter its callback before returning that old read.
+  const holders: ChildProcess[] = [];
+  const { readFile, rename } = fs;
+  const read = t.mock.method(fs, "readFile", async (...args: Parameters<typeof readFile>) => {
+    const result = await readFile(...args);
+    if (args[0] === join(dir, "owner.json") && !holders.length) {
+      holders.push(await holdLock(t, stateDir, key));
+    }
+    return result;
+  });
+  const move = t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    // If the old observation displaced the live lock, a third caller can
+    // enter before the delayed reaper gets a chance to restore it.
+    if (args[0] === dir) holders.push(await holdLock(t, stateDir, key));
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(withLocks([key], async () => {}, { stateDir, timeoutMs: 300 }), { code: "BUSY" });
+    assert.equal(holders.length, 1, "only the first reaper may enter while it holds the lock");
+  } finally {
+    read.mock.restore();
+    move.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("different vault keys run in parallel while one key is held", async (t) => {

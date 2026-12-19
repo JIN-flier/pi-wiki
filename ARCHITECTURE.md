@@ -117,7 +117,11 @@ A local mutex queues same-process callers. Across processes, Core creates
 a private directory with `owner.json` and atomically renames it into
 `~/.pi/pi-wiki/locks/`. Reclaiming a dead holder requires PID evidence
 (plus a process start token on Linux when available) and a matching lock
-token. Path checks prevent symlink escapes when writing content, indexes,
+token. Reclaimers hold a SQLite write transaction on the runtime state's
+`reclaim.db` while rechecking the token and moving the dead lock. The OS
+releases this guard on exit. Ordinary vault operations run outside it.
+
+Path checks prevent symlink escapes when writing content, indexes,
 staging, transactions, manifests, ledgers and configuration.
 
 ## Initialization

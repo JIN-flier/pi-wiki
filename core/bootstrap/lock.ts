@@ -10,6 +10,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, mkdir, writeFile, readdir } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { WikiError } from "../domain/errors.ts";
@@ -129,10 +130,31 @@ async function acquireLocal(path: string): Promise<() => void> {
   };
 }
 
-async function acquireOne(path: string, key: string, options: LockOptions): Promise<() => Promise<void>> {
+// Only reapers can displace a dead owner's non-empty directory. Serialize
+// their token check and rename with a crash-released SQLite writer lock.
+// Normal acquisition, release and vault work never take this guard.
+async function reclaimDeadOwner(stateDir: string, dir: string, token: string): Promise<boolean> {
+  const guard = new DatabaseSync(join(stateDir, "reclaim.db"));
+  const stale = dir + ".stale-" + randomUUID();
+  try {
+    try {
+      guard.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      if ((error as { errcode?: number }).errcode === 5) return false; // SQLITE_BUSY
+      throw error;
+    }
+    if ((await readOwner(dir))?.token !== token) return false;
+    await rename(dir, stale);
+  } finally {
+    guard.close();
+  }
+  await rm(stale, { recursive: true, force: true });
+  return true;
+}
+
+async function acquireOne(dir: string, key: string, options: LockOptions & { stateDir: string }): Promise<() => Promise<void>> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
-  const dir = path;
   await mkdir(join(dir, ".."), { recursive: true });
   const deadline = Date.now() + timeoutMs;
   const token = randomUUID();
@@ -154,20 +176,9 @@ async function acquireOne(path: string, key: string, options: LockOptions): Prom
       return async () => {
         const current = await readOwner(dir);
         if (!current || current.token !== token) return;
-        const stale = `${dir}.release-${process.pid}-${randomUUID().slice(0, 8)}`;
-        try {
-          await rename(dir, stale);
-        } catch {
-          return;
-        }
-        const moved = await readOwner(stale);
-        if (moved && moved.token === token) {
-          await rm(stale, { recursive: true, force: true });
-        } else if (moved) {
-          // Someone else replaced the lock between our read and rename;
-          // restore their lock if the slot is still empty.
-          await rename(stale, dir).catch(() => rm(stale, { recursive: true, force: true }));
-        }
+        const released = dir + ".release-" + token;
+        await rename(dir, released);
+        await rm(released, { recursive: true, force: true });
       };
     } catch (error) {
       await rm(scratch, { recursive: true, force: true });
@@ -187,22 +198,7 @@ async function acquireOne(path: string, key: string, options: LockOptions): Prom
       await sleep(pollMs);
       continue;
     }
-    if (!(await ownerIsAlive(seen))) {
-      const stale = `${dir}.stale-${process.pid}-${randomUUID().slice(0, 8)}`;
-      try {
-        await rename(dir, stale);
-        const moved = await readOwner(stale);
-        if (moved && moved.token === seen.token) {
-          await rm(stale, { recursive: true, force: true });
-        } else if (moved) {
-          // We raced with a fresh owner; restore it.
-          await rename(stale, dir).catch(() => rm(stale, { recursive: true, force: true }));
-        }
-      } catch {
-        // Another contender reaped it first.
-      }
-      continue;
-    }
+    if (!(await ownerIsAlive(seen)) && await reclaimDeadOwner(options.stateDir, dir, seen.token)) continue;
     if (Date.now() >= deadline) {
       throw new WikiError("BUSY", `lock for ${key} is held by process ${seen.pid}`, {
         details: `waited ${timeoutMs}ms; lock path: ${dir}`,
