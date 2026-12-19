@@ -19,7 +19,7 @@ Neither holds knowledge of its own: they link to notes by id.
 
 ## Browse
 
-- [[wiki/concepts/kn-019b5678-0000-7000-8000-000000000000]] — Example Concept
+- [[kn-019b5678-0000-7000-8000-000000000000]] — Example Concept
 ```
 
 Rules:

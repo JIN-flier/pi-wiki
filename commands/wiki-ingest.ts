@@ -113,7 +113,7 @@ function kickoff(run: PreparedRun, label: string, skillPath: string): string {
     `Order of work:`,
     `1. Read the input document and write the source note with wiki_stage_write (kind source).`,
     `2. Search existing knowledge with wiki_search before extracting notes.`,
-    `3. Classify each new note before calling wiki_allocate_id. Stage it with the same type and returned id. For updates, keep the published id and type.`,
+    `3. Classify each new note before calling wiki_allocate_id. Stage it with the same type and returned id. When staging a knowledge note, pass the allocated/published id and matching type as top-level wiki_stage_write arguments. For updates, keep the published id and type.`,
     `4. Update or create the map and index.md only when the new knowledge needs navigation.`,
     `5. Call wiki_lint with scope staged. Fix candidates and lint again. If the input cannot be processed, call wiki_abandon with failure_reason and skip to step 7.`,
     `6. Call wiki_commit only after lint passes. If it reports new errors, follow the skill's recovery steps.`,

@@ -36,6 +36,18 @@ and [Index](references/index-template.md).
    For a new note, pass the chosen `type` to `wiki_allocate_id`. For an update,
    keep the published ID and type and merge the evidence. Use the same ID and
    type in the frontmatter and in `wiki_stage_write` with `kind: knowledge`.
+   The top-level `id` and `type` are required tool arguments; the frontmatter
+   `id`/`type` must match them.
+
+   ```json
+   {
+     "kind": "knowledge",
+     "id": "kn-...",
+     "type": "method",
+     "content": "---\nid: kn-...\ntype: method\n...\n---\n..."
+   }
+   ```
+
    For source or knowledge titles without Latin letters, supply an English
    `slug` such as `motor imagery decoding`. The first write fixes the path.
 5. **Navigation.** Update `index.md` (`kind: index`) or a map (`kind: map`,
