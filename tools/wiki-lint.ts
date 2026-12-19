@@ -2,29 +2,11 @@
  * `wiki_lint` tool: the deterministic gate the ingest skill calls.
  * Reports issues, never fixes them and never touches the vault.
  */
-import { Type } from "typebox";
+import { formatLintReport } from "./format.ts";
+import * as contract from "./contracts.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { WikiCore } from "../core/application/core.ts";
-import type { LintReport } from "../core/application/lint-service.ts";
 import { projectContextFrom } from "../commands/context.ts";
-
-export function formatLintReport(report: LintReport): string {
-  const lines: string[] = [
-    `${report.ok ? "PASS" : "FAIL"} ${report.scope}${report.run_id ? ` run=${report.run_id}` : ""} (${report.checked} checked)`,
-  ];
-  for (const error of report.errors) {
-    lines.push(
-      `ERROR ${error.code} ${error.file}${error.field ? `#${error.field}` : ""}: ${error.message}${
-        error.suggestion ? ` | fix: ${error.suggestion}` : ""
-      }`,
-    );
-  }
-  for (const warning of report.warnings) {
-    lines.push(`WARN ${warning.code} ${warning.file}${warning.field ? `#${warning.field}` : ""}: ${warning.message}`);
-  }
-  if (report.errors.length === 0 && report.warnings.length === 0) lines.push("no issues");
-  return lines.join("\n");
-}
 
 export function registerLintTool(pi: ExtensionAPI, core: WikiCore): void {
   pi.registerTool({
@@ -37,22 +19,9 @@ export function registerLintTool(pi: ExtensionAPI, core: WikiCore): void {
       "Use wiki_lint with scope staged after writing candidates and before wiki_commit; carry vault_label and run_id.",
       "Use wiki_lint with scope vault after a commit only to confirm the published vault is consistent.",
     ],
-    parameters: Type.Object({
-      vault_label: Type.String({ description: "Registered vault label, e.g. review-notes" }),
-      scope: Type.Optional(Type.Union([Type.Literal("staged"), Type.Literal("vault")], { default: "staged" })),
-      run_id: Type.Optional(Type.String({ description: "Ingest run id; required when scope is staged" })),
-      target: Type.Optional(
-        Type.Array(Type.String(), { description: "Limit checks to these target paths" }),
-      ),
-    }),
+    parameters: contract.lint.schema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const report = await core.lint({
-        vault_label: params.vault_label,
-        scope: params.scope ?? "staged",
-        ...(params.run_id !== undefined ? { run_id: params.run_id } : {}),
-        ...(params.target !== undefined ? { target: params.target } : {}),
-        project: projectContextFrom(ctx),
-      });
+      const report = await core.lint({ ...contract.lintArgs(params), project: projectContextFrom(ctx) });
       return {
         content: [{ type: "text", text: formatLintReport(report) }],
         details: { report },

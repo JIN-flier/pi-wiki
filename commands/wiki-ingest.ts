@@ -14,6 +14,7 @@ import type {
 import type { WikiCore } from "../core/application/core.ts";
 import type { PreparedRun } from "../core/application/ingest-service.ts";
 import { describeWikiError } from "../core/domain/errors.ts";
+import { runIdentity } from "../tools/format.ts";
 import { projectContextFrom } from "./context.ts";
 
 const SKILL_PATH = join(
@@ -104,26 +105,19 @@ function kickoff(run: PreparedRun, label: string, skillPath: string): string {
     ``,
     `Read ${skillPath} before anything else, then read the input document yourself.`,
     ``,
-    `vault_label: ${label}`,
-    `run_id: ${run.run_id}`,
-    `source_id: ${run.source_id}`,
-    `input: ${run.input_path}`,
-    `original_file: ${run.input_original_name}`,
-    `sha256: ${run.input_sha256}`,
-    `staging: ingest-${run.run_id}`,
-    `remaining: ${run.remaining}`,
+    runIdentity(run, label),
     ``,
     `Pass vault_label on every wiki call. Add run_id for run-scoped calls only.`,
-    `Do not edit published files, .wiki/manifest.json or .wiki/index.db directly. Do not invent ids.`,
+    `Do not edit published files, the manifest or the search index directly. Do not invent ids.`,
     ``,
     `Order of work:`,
     `1. Read the input document and write the source note with wiki_stage_write (kind source).`,
     `2. Search existing knowledge with wiki_search before extracting notes.`,
     `3. Classify each new note before calling wiki_allocate_id. Stage it with the same type and returned id. For updates, keep the published id and type.`,
     `4. Update or create the map and index.md only when the new knowledge needs navigation.`,
-    `5. Call wiki_lint with scope staged, fix every reported error in staging, and repeat until it passes.`,
-    `6. Call wiki_commit. It re-runs lint and publishes only on a pass.`,
-    `7. After wiki_commit succeeds, call wiki_ingest_next and repeat this order for the file it returns until it reports done.`,
+    `5. Call wiki_lint with scope staged. Fix candidates and lint again. If the input cannot be processed, call wiki_abandon with failure_reason and skip to step 7.`,
+    `6. Call wiki_commit only after lint passes. If it reports new errors, follow the skill's recovery steps.`,
+    `7. After a successful commit or a recorded failure, call wiki_ingest_next. Repeat with the new run until it reports done.`,
     `8. Report the source id, each created or updated note's id, type and title, and any omissions.`,
   ].join("\n");
 }

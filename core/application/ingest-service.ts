@@ -346,15 +346,12 @@ export class IngestService {
       };
     }
     if (currentSha !== state.input_sha256) {
-      state.status = "failed";
-      state.error = "input document changed after prepare";
-      state.updated_at = new Date().toISOString();
-      await workspace.saveState(state);
-      await this.recordFailure(state);
+      const error = "input document changed after prepare";
+      await this.recordFailure(state, error);
       // The bytes this staging was built from are gone, so no recovery can ever
       // publish it: drop it instead of leaking one directory per edit.
       await this.discardRuns(state.input_sha256);
-      return { ok: false, run_id: state.run_id, status: state.status, published: [], error: state.error };
+      return { ok: false, run_id: state.run_id, status: "failed", published: [], error };
     }
 
     state.status = "validating";
@@ -367,10 +364,11 @@ export class IngestService {
     await workspace.saveState(state);
     if (!report.ok) {
       if (state.lint_rounds >= this.config.maxLintRetries) {
-        state.status = "failed";
         state.error = `lint failed ${state.lint_rounds} times; retry limit reached`;
-        await workspace.saveState(state);
-        await this.recordFailure(state);
+        const entry = await this.recordFailure(state, state.error);
+        state.status = "failed";
+        if (entry.status === "quarantined") await this.discardRuns(state.input_sha256);
+        else await workspace.saveState(state);
         return {
           ok: false,
           run_id: state.run_id,
@@ -518,12 +516,17 @@ export class IngestService {
   }
 
   /** Discard the staging workspace of an unpublished run. */
-  async abandon(runId: string): Promise<{ run_id: string; abandoned: boolean }> {
+  async abandon(runId: string, failureReason?: string): Promise<{ run_id: string; abandoned: boolean }> {
     const { workspace, state } = await this.loadRun(runId);
     if (state.status === "committing" || state.status === "index_pending") {
       throw new Error(`run ${state.run_id} is mid-commit; recover it instead of abandoning it`);
     }
-    await this.discardWorkspace(workspace);
+    if (failureReason !== undefined && (!failureReason.trim() || !OPEN_STATUSES.includes(state.status))) {
+      throw new WikiError("INVALID_INPUT", "a failure reason requires a non-empty message and an open run");
+    }
+    const failure = failureReason === undefined ? null : await this.recordFailure(state, failureReason.trim());
+    if (failure?.status === "quarantined") await this.discardRuns(state.input_sha256);
+    else await this.discardWorkspace(workspace);
     return { run_id: state.run_id, abandoned: true };
   }
 
@@ -752,20 +755,14 @@ export class IngestService {
     return new Set(sources.map(source => source.frontmatter.sha256));
   }
 
-  /**
-   * Count one failed attempt against the input. A file that reaches
-   * `maxAttempts` is quarantined and its staging is dropped, so neither the
-   * file nor its runs can hold the queue hostage.
-   */
-  private async recordFailure(state: IngestState): Promise<void> {
-    const entry = await this.ledger.recordAttempt({
+  private recordFailure(state: IngestState, reason: string) {
+    return this.ledger.recordAttempt({
+      run_id: state.run_id,
       sha256: state.input_sha256,
       file: state.input_original_name,
-      error: state.error ?? "ingest failed",
+      error: reason,
       maxAttempts: this.config.maxAttempts,
     });
-    if (entry.status !== "quarantined") return;
-    await this.discardRuns(state.input_sha256);
   }
 
   private async discardWorkspace(workspace: IngestWorkspace): Promise<void> {

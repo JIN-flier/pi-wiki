@@ -6,13 +6,11 @@
  * Skill on the client side decides which labels it declares as managed or
  * linked.
  */
-import { Type } from "typebox";
+import * as contract from "../../tools/contracts.ts";
 import { renderReadEntity } from "../../core/application/read-published.ts";
 import type { WikiCore } from "../../core/application/core.ts";
 import { queryDiagnostics } from "../../core/application/federated-query-service.ts";
 import { defineTool, type ToolSpec } from "../contract.ts";
-
-const VAULT_LABEL = Type.String({ description: "Registered vault label, e.g. review-notes or shared" });
 
 export function readTools(core: WikiCore): ToolSpec[] {
   return [
@@ -21,17 +19,9 @@ export function readTools(core: WikiCore): ToolSpec[] {
       description:
         "Hybrid search (BM25 + wiki relation walk, fused with RRF) over the published notes and sources of one registered vault (explicit vault_label). Returns retrieval context with citation ids and the library label.",
       mutates: false,
-      input: Type.Object({
-        vault_label: VAULT_LABEL,
-        query: Type.String({ description: "Topic or keywords" }),
-        top_k: Type.Optional(Type.Integer({ minimum: 1, description: "How many fused hits to return" })),
-      }),
+      input: contract.search.schema,
       async run(args) {
-        const result = await core.search({
-          vault_label: args.vault_label,
-          query: args.query,
-          ...(args.top_k !== undefined ? { top_k: args.top_k } : {}),
-        });
+        const result = await core.search(contract.search.args(args));
         const { warnings, status } = queryDiagnostics(result);
         const lines = [...result.notices, ...warnings, ...result.ambiguities];
         if (status === "failed") return { text: lines.join("\n"), isError: true };
@@ -48,19 +38,9 @@ export function readTools(core: WikiCore): ToolSpec[] {
       description:
         "Read a published source or knowledge note by id or path. Use path alone for index.md or maps/<name>.md, or maps/ to list maps.",
       mutates: false,
-      input: Type.Object({
-        vault_label: VAULT_LABEL,
-        id: Type.Optional(Type.String({ description: "Entity id, e.g. kn-... or src-..." })),
-        path: Type.Optional(
-          Type.String({ description: "Vault-relative path, e.g. maps/EEG.md" }),
-        ),
-      }),
+      input: contract.read.schema,
       async run(args) {
-        const result = await core.read({
-          vault_label: args.vault_label,
-          ...(args.id !== undefined ? { id: args.id } : {}),
-          ...(args.path !== undefined ? { path: args.path } : {}),
-        });
+        const result = await core.read(contract.read.args(args));
         return { text: renderReadEntity(result.entity) };
       },
     }),

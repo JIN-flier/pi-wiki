@@ -1,49 +1,15 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { createWikiCore } from "../core/application/core.ts";
 import { sha256Text } from "../core/adapters/validation/hash.ts";
 import { registerIngestCommand } from "../commands/wiki-ingest.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
 import { sourceMarkdown } from "./helpers/vault.ts";
-import { makeHome, writeRegistry } from "./helpers/core.ts";
-import { mkdir, readdir as readdirFs } from "node:fs/promises";
-
-interface FakeTool {
-  name: string;
-  execute(
-    id: string,
-    params: Record<string, unknown>,
-    signal: undefined,
-    onUpdate: undefined,
-    ctx: { cwd: string; hasUI: boolean },
-  ): Promise<{ content: Array<{ text: string }>; details: unknown; isError?: boolean }>;
-}
-
-function fakePi(): {
-  pi: Record<string, unknown>;
-  tools: Map<string, FakeTool>;
-  commands: Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>;
-  sent: string[];
-} {
-  const tools = new Map<string, FakeTool>();
-  const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-  const sent: string[] = [];
-  const pi = {
-    registerTool: (definition: FakeTool) => tools.set(definition.name, definition),
-    registerCommand: (name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) =>
-      commands.set(name, options),
-    on: () => undefined,
-    sendUserMessage: async (text: string) => {
-      sent.push(text);
-    },
-  };
-  return { pi, tools, commands, sent };
-}
-
-const commandContext = (root: string) => ({ cwd: root, hasUI: false, ui: { notify: () => undefined } });
-const toolContext = (root: string) => ({ cwd: root, hasUI: false });
+import { makeHome, makeMinimalVault, writeRegistry } from "./helpers/core.ts";
+import { registerLintTool } from "../tools/wiki-lint.ts";
+import { commandContext, fakePi, toolContext, type FakeTool } from "./helpers/pi.ts";
 
 /** The fields Core hands the skill for one file. */
 interface Identity {
@@ -74,51 +40,62 @@ function identityOf(text: string): Identity {
 }
 
 const DOCUMENT = "# Good document\n\nBody text about the same subject as its copy.\n";
-const POISON = "# Poison document\n\nBody text that never survives lint.\n";
+const SECOND = "# Another good document\n\nA different body.\n";
+const FAILURE = "Empty input has no title or content to summarize";
 
-/**
- * Stand-in for the skill: stage the source note, then commit until the run
- * either publishes or Core closes it. `c-poison.md` stages a wrong sha256, so
- * every lint round fails on HASH_MISMATCH.
- */
-async function ingestOne(
-  tools: Map<string, FakeTool>,
-  root: string,
-  identity: Identity,
-): Promise<{ published: boolean; run_failed: boolean }> {
-  const sha256 = identity.original_file === "c-poison.md" ? "0".repeat(64) : identity.sha256;
-  await tools.get("wiki_stage_write")?.execute(
-    "stage",
-    {
-      vault_label: identity.vault_label,
-      kind: "source",
-      action: "create",
-      content: sourceMarkdown({
-        id: identity.source_id,
-        sha256,
-        originalFile: identity.original_file,
-      }),
-      run_id: identity.run_id,
-    },
-    undefined,
-    undefined,
-    toolContext(root),
-  );
+async function ingestOne(tools: Map<string, FakeTool>, project: string, identity: Identity) {
+  const { vault_label, run_id, original_file, sha256, source_id } = identity;
+  const call = (name: string, fields = {}) =>
+    tools.get(name)!.execute(name, { vault_label, run_id, ...fields }, undefined, undefined, toolContext(project));
 
-  for (let round = 1; round <= 3; round += 1) {
-    try {
-      const commit = await tools
-        .get("wiki_commit")
-        ?.execute("commit", { vault_label: identity.vault_label, run_id: identity.run_id }, undefined, undefined, toolContext(root));
-      assert.match(commit?.content[0]?.text ?? "", /committed run/);
-      return { published: true, run_failed: false };
-    } catch (error) {
-      // The skill fixes and retries; this fixture has nothing to fix.
-      if (/retry limit reached/.test(String(error))) return { published: false, run_failed: true };
-    }
+  const input = await readFile(identity.input, "utf8");
+  const title = input.split("\n")[0]!.replace(/^# /, "");
+  await call("wiki_stage_write", {
+    kind: "source",
+    slug: basename(original_file, ".md"),
+    content: sourceMarkdown({ id: source_id, sha256, originalFile: original_file, title }),
+  });
+  const lint = await call("wiki_lint", { scope: "staged" });
+  if (!input.trim()) {
+    assert.equal(lint.isError, true);
+    assert.match(lint.content[0]!.text, /ERROR FIELD_TYPE .*#title/);
+    const failed = await call("wiki_abandon", { failure_reason: FAILURE });
+    assert.match(failed.content[0]!.text, /abandoned run/);
+    return;
   }
-  throw new Error(`run ${identity.run_id} neither committed nor closed`);
+  assert.match(lint.content[0]!.text, /^PASS staged/);
+  const commit = await call("wiki_commit");
+  assert.match(commit.content[0]!.text, /committed run/);
 }
+
+test("a conflict after passing lint counts toward the configured commit retry limit", async (t) => {
+  const home = await makeHome(t);
+  const root = await makeMinimalVault(t, home, "batch");
+  await writeRegistry(home, { batch: root });
+  await writeFile(join(root, ".wiki", "config.yaml"), "ingest:\n  max_lint_retries: 1\n  max_attempts: 1\n");
+  await writeFile(join(root, "inbox", "paper.md"), DOCUMENT);
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  const vault = { vault_label: "batch" };
+  const next = await core.prepareNext(vault);
+  assert.equal(next.kind, "prepared");
+  const run = { ...vault, run_id: next.run_id };
+  await core.stageWrite({
+    ...run, kind: "source",
+    content: sourceMarkdown({ id: next.source_id, sha256: next.input_sha256, originalFile: next.input_original_name }),
+  });
+  await core.stageWrite({ ...run, kind: "index", action: "update", content: "# Staged" });
+  assert.equal((await core.lint({ ...run, scope: "staged" })).ok, true);
+  await writeFile(join(root, "index.md"), "# Concurrent edit");
+
+  const refused = await core.commit(run);
+  assert.equal(refused.status, "failed");
+  assert.deepEqual(refused.report?.errors.map((issue) => issue.code), ["STALE_BASE"]);
+  assert.equal(await readFile(join(root, "index.md"), "utf8"), "# Concurrent edit");
+  const done = await core.prepareNext(vault);
+  assert.equal(done.kind, "empty");
+  assert.equal(done.plan.quarantined, 1);
+});
 
 test("one /wiki-ingest drains the whole inbox without touching it", async (t) => {
   const home = await makeHome(t);
@@ -134,15 +111,15 @@ test("one /wiki-ingest drains the whole inbox without touching it", async (t) =>
   const { pi, tools, commands, sent } = fakePi();
   registerIngestCommand(pi as never, core);
   registerStagingTools(pi as never, core);
+  registerLintTool(pi as never, core);
   const ingestCommand = commands.get("wiki-ingest");
   const nextTool = tools.get("wiki_ingest_next");
   assert.ok(ingestCommand && nextTool);
 
-  const { writeFile } = await import("node:fs/promises");
   await writeFile(join(root, "inbox", "a-good.md"), DOCUMENT);
   await writeFile(join(root, "inbox", "b-copy.md"), DOCUMENT);
-  await writeFile(join(root, "inbox", "c-poison.md"), POISON);
-  await writeFile(join(root, "inbox", "d-good.md"), "# Another good document\n\nA different body.\n");
+  await writeFile(join(root, "inbox", "c-empty.md"), "");
+  await writeFile(join(root, "inbox", "d-good.md"), SECOND);
   const inboxBefore = await readInbox(root);
 
   await ingestCommand.handler("", commandContext(project));
@@ -151,39 +128,30 @@ test("one /wiki-ingest drains the whole inbox without touching it", async (t) =>
   assert.equal(first.vault_label, label);
   assert.equal(first.original_file, "a-good.md");
   assert.equal(first.remaining, "3");
-  const firstRun = await ingestOne(tools, project, first);
-  assert.deepEqual(firstRun, { published: true, run_failed: false });
+  await ingestOne(tools, project, first);
 
-  const offered: string[] = [];
-  let lastReport = "";
-  for (let step = 0; step < 10; step += 1) {
-    const response = await nextTool.execute("next", { vault_label: label }, undefined, undefined, toolContext(project));
-    const text = response.content[0]?.text ?? "";
-    if (text.startsWith("done")) {
-      lastReport = text;
-      break;
-    }
-    const identity = identityOf(text);
-    offered.push(identity.original_file);
+  const next = () => nextTool.execute("next", { vault_label: label }, undefined, undefined, toolContext(project));
+  for (const expected of ["c-empty.md", "c-empty.md", "d-good.md"]) {
+    const identity = identityOf((await next()).content[0]!.text);
+    assert.equal(identity.original_file, expected);
     await ingestOne(tools, project, identity);
   }
-  assert.match(lastReport, /^done: no new inbox files/);
-  assert.deepEqual(offered, ["c-poison.md", "c-poison.md", "d-good.md"]);
+  assert.match((await next()).content[0]!.text, /^done: no new inbox files .*1 quarantined/);
   assert.equal(sent.length, 1);
 
   const manifest = JSON.parse(await readFile(join(root, ".wiki", "manifest.json"), "utf8"));
   assert.equal(manifest.sources.length, 2);
   assert.deepEqual(
     manifest.sources.map((entry: { sha256: string }) => entry.sha256).sort(),
-    [sha256Text(DOCUMENT), sha256Text("# Another good document\n\nA different body.\n")].sort(),
+    [sha256Text(DOCUMENT), sha256Text(SECOND)].sort(),
   );
 
   const ledger = JSON.parse(await readFile(join(root, ".wiki", "ingest-ledger.json"), "utf8"));
-  const poisonEntry = ledger.entries[sha256Text(POISON)];
-  assert.equal(poisonEntry?.attempts, 2);
-  assert.equal(poisonEntry?.status, "quarantined");
-  assert.match(poisonEntry?.last_error ?? "", /lint failed 3 times/);
-  assert.deepEqual(await readdirFs(join(root, ".wiki", "staging")).catch(() => []), []);
+  const emptyEntry = ledger.entries[sha256Text("")];
+  assert.equal(emptyEntry?.attempts, 2);
+  assert.equal(emptyEntry?.status, "quarantined");
+  assert.equal(emptyEntry?.last_error, FAILURE);
+  assert.deepEqual(await stagingRuns(root), []);
   assert.deepEqual(await readInbox(root), inboxBefore);
 
   const before = await stateOf(root);
@@ -202,8 +170,17 @@ async function readInbox(root: string): Promise<Map<string, string>> {
   return files;
 }
 
+async function stagingRuns(root: string): Promise<string[]> {
+  try {
+    return await readdir(join(root, ".wiki", "staging"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
 async function stateOf(root: string): Promise<{ runs: string[]; manifest: unknown }> {
-  const runs = await readdirFs(join(root, ".wiki", "staging")).catch(() => []);
-  const manifest = JSON.parse(await readFile(join(root, ".wiki", "manifest.json"), "utf8").catch(() => "{}"));
+  const runs = await stagingRuns(root);
+  const manifest = JSON.parse(await readFile(join(root, ".wiki", "manifest.json"), "utf8"));
   return { runs: runs.sort(), manifest };
 }

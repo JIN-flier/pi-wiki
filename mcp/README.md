@@ -68,6 +68,12 @@ directory into the client's skills folder. For ingest, also copy
    The server rejects IDs from other vaults and has no active run or
    run-listing tool. If you lose the pair, ask the operator.
 
+Lint is read-only. Fix candidates and repeat full staged lint before committing.
+If the input cannot be processed, call `wiki_write_abandon` with a short
+`failure_reason` and request the next run. Each such call on an open run counts
+one failure. Core retries the input in fresh runs until `ingest.max_attempts`
+and then quarantines that content. Omit the reason for an ordinary cancellation.
+
 ## Tool reference
 
 Every tool takes `vault_label`. The table lists additional arguments.
@@ -85,7 +91,7 @@ Brackets mark optional fields. See the [Pi equivalents](../skills/wiki/SKILL.md#
 | `wiki_write_stage_list` | `run_id` |
 | `wiki_write_lint` | `scope: staged` (default) with `run_id`, or `scope: vault` without it. Optional `target` array limits staged checks only; vault lint ignores it. |
 | `wiki_write_commit` | `run_id` |
-| `wiki_write_abandon` | `run_id` |
+| `wiki_write_abandon` | `run_id`, `[failure_reason]` |
 | `wiki_write_index` | `[action]`, either `sync` (default) or `rebuild` |
 
 For `wiki_write_stage_write`, additional requirements depend on `kind`:

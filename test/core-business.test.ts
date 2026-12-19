@@ -342,3 +342,22 @@ test("read-only Core operations do not repair content, recover journals or rebui
   assert.equal(await readFile(join(journalDir, "journal.json"), "utf8"), before, "read-only calls did not recover or rewrite the journal");
   assert.equal(existsSync(join(journalDir, "journal.json")), true);
 });
+
+test("staged lint is read-only and only explicit failures count toward quarantine", async (t) => {
+  const { w, run } = await stagedPaper(t);
+  const vault = { vault_label: "v" };
+  const key = { ...vault, run_id: run.run_id };
+  await w.core.stageWrite({ ...key, kind: "source", content: "# invalid" });
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await w.core.lint({ ...key, scope: "staged" })).ok, false);
+  }
+  await w.core.abandon(key);
+  for (let i = 0; i < 2; i++) {
+    const next = await w.core.prepareNext(vault);
+    assert.equal(next.kind, "prepared");
+    await w.core.abandon({ ...vault, run_id: next.run_id, failure_reason: "Unreadable document" });
+  }
+  const done = await w.core.prepareNext(vault);
+  assert.equal(done.kind, "empty");
+  assert.equal(done.plan.quarantined, 1);
+});

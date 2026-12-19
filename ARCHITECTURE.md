@@ -163,7 +163,9 @@ for inspection.
 - **Stage.** `allocateId` reserves knowledge IDs. `stageWrite`, `stageRead`
   and `stageList` operate on candidates. Use targeted `lint` while editing.
   A complete run requires exactly one source matching its assigned ID.
-  `abandon` discards unpublished staging.
+  `abandon` discards unpublished staging. Passing a nonblank `failure_reason`
+  on an open run also counts one failed attempt toward quarantine. Ordinary
+  cancellation and staged lint leave the attempt count unchanged.
 - **Publish.** `commit` reruns deterministic lint without a model or file
   changes. Diagnostics include `code`, `file`, `field`, `message` and
   `suggestion`. Any error blocks publication. On success Core writes the

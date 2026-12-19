@@ -159,7 +159,7 @@ export interface WikiCore {
   stageList(input: RunInput): Promise<{ vault_label: string; run_id: string; status: string; changes: StagedChange[] }>;
   lint(input: LintInput): Promise<LintReport>;
   commit(input: RunInput): Promise<CommitResult>;
-  abandon(input: RunInput): Promise<{ vault_label: string; run_id: string; abandoned: boolean }>;
+  abandon(input: RunInput & { failure_reason?: string }): Promise<{ vault_label: string; run_id: string; abandoned: boolean }>;
   index(input: IndexInput): Promise<IndexStatus & { vault_label: string }>;
   close(): void;
 }
@@ -497,9 +497,9 @@ class Core implements WikiCore {
     );
   }
 
-  async abandon(input: RunInput): Promise<{ vault_label: string; run_id: string; abandoned: boolean }> {
+  async abandon(input: RunInput & { failure_reason?: string }): Promise<{ vault_label: string; run_id: string; abandoned: boolean }> {
     return this.withMaintain(input.vault_label, input.project, async (entry) => {
-      const result = await entry.services.ingestService.abandon(input.run_id);
+      const result = await entry.services.ingestService.abandon(input.run_id, input.failure_reason);
       return { ...result, vault_label: input.vault_label };
     });
   }

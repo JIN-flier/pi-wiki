@@ -9,33 +9,11 @@ import { writeTools } from "../mcp/tools/write.ts";
 import { fakePi } from "./helpers/pi.ts";
 import { makeHome, writeRegistry } from "./helpers/core.ts";
 
-/**
- * Pi tools and MCP tools carry the same business arguments. MCP only adds the
- * transport-facing names (`wiki_read_*`, `wiki_write_*`) and the init tool that
- * has no Pi tool twin (Pi exposes init as a command).
- */
-function stripDescriptions(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripDescriptions);
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (key === "description") continue;
-      out[key] = stripDescriptions(entry);
-    }
-    return out;
-  }
-  return value;
-}
-
-function extensionSchemas(core: ReturnType<typeof createWikiCore>): Map<string, unknown> {
+function extensionTools(core: ReturnType<typeof createWikiCore>) {
   const { pi, tools } = fakePi();
   registerLintTool(pi as never, core);
   registerStagingTools(pi as never, core);
-  const schemas = new Map<string, unknown>();
-  for (const [name, definition] of tools) {
-    schemas.set(name, (definition as unknown as { parameters: unknown }).parameters);
-  }
-  return schemas;
+  return tools;
 }
 
 async function makeCore(t: TestContext) {
@@ -46,35 +24,49 @@ async function makeCore(t: TestContext) {
   return core;
 }
 
-test("every Pi tool matches its MCP twin's arguments", async (t) => {
+test("Pi and MCP agree on schemas and forward only business arguments to Core", async (t) => {
   const core = await makeCore(t);
-  const extension = extensionSchemas(core);
-  const write = new Map(writeTools(core).map((tool) => [tool.name, tool.input]));
-  const read = new Map(readTools(core).map((tool) => [tool.name, tool.input]));
-
-  const pairs: Array<[string, string]> = [
-    ["wiki_search", "wiki_read_search"],
-    ["wiki_read", "wiki_read_get"],
-    ["wiki_lint", "wiki_write_lint"],
-    ["wiki_ingest_next", "wiki_write_ingest_next"],
-    ["wiki_allocate_id", "wiki_write_allocate_id"],
-    ["wiki_stage_write", "wiki_write_stage_write"],
-    ["wiki_stage_read", "wiki_write_stage_read"],
-    ["wiki_stage_list", "wiki_write_stage_list"],
-    ["wiki_commit", "wiki_write_commit"],
-    ["wiki_abandon", "wiki_write_abandon"],
-    ["wiki_index", "wiki_write_index"],
+  const extension = extensionTools(core);
+  const mcp = new Map([...readTools(core), ...writeTools(core)].map((tool) => [tool.name, tool]));
+  const vault = { vault_label: "test" };
+  const run = { ...vault, run_id: "run" };
+  const cases: [string, string, keyof typeof core, Record<string, unknown>][] = [
+    ["wiki_search", "wiki_read_search", "search", { ...vault, query: "topic", top_k: 2 }],
+    ["wiki_read", "wiki_read_get", "read", { ...vault, id: "note", path: "wiki/note.md" }],
+    ["wiki_lint", "wiki_write_lint", "lint", { ...run, target: ["index.md"] }],
+    ["wiki_ingest_next", "wiki_write_ingest_next", "prepareNext", vault],
+    ["wiki_allocate_id", "wiki_write_allocate_id", "allocateId", { ...run, type: "method", slug: "test" }],
+    ["wiki_stage_write", "wiki_write_stage_write", "stageWrite", {
+      ...run, kind: "knowledge", type: "method", content: "# Note", action: "update", id: "note", slug: "test",
+    }],
+    ["wiki_stage_read", "wiki_write_stage_read", "stageRead", { ...run, path: "changes/index.md" }],
+    ["wiki_stage_list", "wiki_write_stage_list", "stageList", run],
+    ["wiki_commit", "wiki_write_commit", "commit", run],
+    ["wiki_abandon", "wiki_write_abandon", "abandon", { ...run, failure_reason: "empty input" }],
+    ["wiki_index", "wiki_write_index", "index", { ...vault, action: "rebuild" }],
   ];
-  for (const [piName, mcpName] of pairs) {
-    const mcpSchema = read.get(mcpName) ?? write.get(mcpName);
-    assert.ok(mcpSchema, `missing MCP tool ${mcpName}`);
-    assert.deepEqual(stripDescriptions(mcpSchema), stripDescriptions(extension.get(piName)), `${piName} and ${mcpName} disagree on arguments`);
+  const ctx = { cwd: "/project", hasUI: false, isProjectTrusted: () => false };
+  for (const [piName, mcpName, method, fields] of cases) {
+    const piTool = extension.get(piName)!;
+    const mcpTool = mcp.get(mcpName)!;
+    assert.deepEqual(mcpTool.input, Reflect.get(piTool, "parameters"), piName);
+    assert.ok(Value.Check(mcpTool.input, fields), piName);
+    const stop = new Error("reached Core");
+    const spy = t.mock.method(core, method, async () => { throw stop; });
+    const input = { ...fields, project: { root: "/untrusted" }, vault_labels: ["extra"] };
+    await assert.rejects(piTool.execute("id", input, undefined, undefined, ctx), stop);
+    await assert.rejects(mcpTool.run(input), stop);
+    const expected = method === "lint" ? { ...fields, scope: "staged" } : fields;
+    assert.deepEqual(spy.mock.calls.map((call) => call.arguments), [
+      [{ ...expected, project: { root: ctx.cwd, trusted: false } }],
+      [expected],
+    ], method);
   }
 });
 
 test("MCP adds only wiki_write_init beyond the Pi tool surface", async (t) => {
   const core = await makeCore(t);
-  const extension = extensionSchemas(core);
+  const extension = extensionTools(core);
   const mcpNames = new Set([...readTools(core), ...writeTools(core)].map((tool) => tool.name));
   const expected = new Set([
     "wiki_read_search",

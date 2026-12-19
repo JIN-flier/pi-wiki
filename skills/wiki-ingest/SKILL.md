@@ -41,10 +41,22 @@ and [Index](references/index-template.md).
 5. **Navigation.** Update `index.md` (`kind: index`) or a map (`kind: map`,
    `target: AI`) only when the new knowledge belongs in a section that exists or
    clearly should. Do not invent a map per note.
-6. **Lint.** Run `wiki_lint` with `scope: staged`. Fix errors and repeat until
-   it passes. If the run reaches its retry limit, report the failure and move on.
-7. **Commit.** Call `wiki_commit` only after lint passes. If commit reports
-   lint errors, fix the candidates before retrying.
+6. **Lint.** Run `wiki_lint` with `scope: staged`. Rewrite faulty candidates
+   with `wiki_stage_write`, then lint the whole run again. Lint is read-only.
+7. **Commit.** Call `wiki_commit` only after the whole run passes. If commit
+   reports new lint errors on an open run, return to step 6. If it closes
+   the run at the retry limit, Core has already recorded the failure.
+
+## Recovery
+
+- If the input itself prevents a valid note, such as an empty document,
+  call `wiki_abandon` with the run's label, ID and a brief `failure_reason`.
+  This discards staging and records one failed attempt. Report the reason.
+  Core may offer the same input in a fresh run until `ingest.max_attempts`
+  is reached. It then quarantines that content and leaves the inbox intact.
+- For cancellation, omit `failure_reason`. For a temporary tool error,
+  keep the run open and resume with the same label and ID. If a commit
+  response was lost, retry that commit with the same pair.
 
 ## Staging rules
 
@@ -57,8 +69,8 @@ and [Index](references/index-template.md).
 
 ## Batch and report
 
-Pi's `/wiki-ingest` processes the whole inbox. After each successful commit in
-a batch, call `wiki_ingest_next` with the same label. Treat each file
+Pi's `/wiki-ingest` processes the whole inbox. After each successful commit
+or recorded failure, call `wiki_ingest_next` with the same label. Treat each file
 independently until the tool reports `done`. Resume an
 interrupted run only with its original label and run ID.
 

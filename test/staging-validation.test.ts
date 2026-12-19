@@ -152,10 +152,29 @@ for (const fault of ["missing", "unreadable"]) {
   });
 }
 
+test("failure reporting can retry ledger and cleanup errors without losing or double-counting attempts", async t => {
+  const { vault, ingest, run } = await prepare(t);
+  const file = join(vault.root, ".wiki/ingest-ledger.json");
+  await mkdir(file);
+  await assert.rejects(ingest.abandon(run.run_id, "empty input"), /ingest-ledger/);
+  await rm(file, { recursive: true });
+  const ledger = vault.services.ledger;
+  const record = ledger.recordAttempt.bind(ledger);
+  const interrupted = t.mock.method(ledger, "recordAttempt", async (input: Parameters<typeof record>[0]) => {
+    await record(input);
+    throw new Error("interrupted after recording");
+  });
+  await assert.rejects(ingest.abandon(run.run_id, "empty input"), /interrupted after recording/);
+  interrupted.mock.restore();
+  await ingest.abandon(run.run_id, "empty input");
+  assert.equal((await ledger.load()).entries[run.input_sha256]?.attempts, 1);
+  assert.deepEqual(await vault.services.listRuns(), []);
+});
+
 test("ledger damage blocks planning and new attempts without overwriting the evidence", async (t) => {
   const { vault, ingest, run } = await prepare(t);
   const { ledger } = vault.services;
-  const attempt = { file: run.input_original_name, sha256: run.input_sha256, error: "bad source", maxAttempts: 1 };
+  const attempt = { run_id: run.run_id, file: run.input_original_name, sha256: run.input_sha256, error: "bad source", maxAttempts: 1 };
   await ledger.recordAttempt(attempt);
   const file = join(vault.root, ".wiki/ingest-ledger.json");
   const saved = await readFile(file, "utf8");

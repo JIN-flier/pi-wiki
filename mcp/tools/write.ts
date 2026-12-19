@@ -6,14 +6,11 @@
  * vault and no fallback to the newest run in the shared HTTP process.
  */
 import { Type } from "typebox";
+import { formatAllocation, formatChange, formatCommit, formatIndex, formatNext, formatStageList, formatLintReport } from "../../tools/format.ts";
+import * as contract from "../../tools/contracts.ts";
 import type { WikiCore } from "../../core/application/core.ts";
-import type { PreparedRun } from "../../core/application/ingest-service.ts";
 import { renderInitResult } from "../../core/application/vault-init.ts";
-import { formatLintReport } from "../../tools/wiki-lint.ts";
 import { defineTool, type ToolSpec } from "../contract.ts";
-
-const VAULT_LABEL = Type.String({ description: "Registered vault label from ~/.pi/pi-wiki.yaml" });
-const RUN_ID = Type.String({ description: "Run id returned by wiki_write_ingest_next" });
 
 export function writeTools(core: WikiCore): ToolSpec[] {
   return [
@@ -23,7 +20,7 @@ export function writeTools(core: WikiCore): ToolSpec[] {
         "Initialise a labelled vault and register vault_label -> vault_path in the user-level ~/.pi/pi-wiki.yaml. Refuses a non-empty target or any label/path conflict. MCP has no project identity, so no project file is guessed or updated; run /wiki-init or scripts/init-vault.ts with a project context to update a project config.",
       mutates: true,
       input: Type.Object({
-        vault_label: VAULT_LABEL,
+        vault_label: contract.vault.schema.properties.vault_label,
         vault_path: Type.String({
           description: "Absolute path (or ~/...) of the vault directory; relative paths are rejected because MCP has no project base",
         }),
@@ -43,21 +40,9 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       description:
         "Run deterministic checks over the staged ingest candidates (`scope: staged`, requires vault_label and run_id) or the whole published vault (`scope: vault`, requires vault_label). Never modifies files.",
       mutates: false,
-      input: Type.Object({
-        vault_label: VAULT_LABEL,
-        scope: Type.Optional(Type.Union([Type.Literal("staged"), Type.Literal("vault")], { default: "staged" })),
-        run_id: Type.Optional(Type.String({ description: "Required when scope is staged" })),
-        target: Type.Optional(
-          Type.Array(Type.String(), { description: "Limit checks to these target paths" }),
-        ),
-      }),
+      input: contract.lint.schema,
       async run(args) {
-        const report = await core.lint({
-          vault_label: args.vault_label,
-          scope: args.scope ?? "staged",
-          ...(args.run_id !== undefined ? { run_id: args.run_id } : {}),
-          ...(args.target !== undefined ? { target: args.target } : {}),
-        });
+        const report = await core.lint(contract.lintArgs(args));
         return { text: formatLintReport(report), isError: !report.ok };
       },
     }),
@@ -67,16 +52,10 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       description:
         "Advance the inbox batch in an explicit vault_label: open a fresh staging run for the next new inbox file, or report that the batch is done. Returns vault_label and run_id; keep both for every later call.",
       mutates: true,
-      input: Type.Object({ vault_label: VAULT_LABEL }),
+      input: contract.vault.schema,
       async run(args) {
-        const outcome = await core.prepareNext({ vault_label: args.vault_label });
-        if (outcome.kind === "empty") {
-          const { already_ingested, quarantined, unreadable } = outcome.plan;
-          return {
-            text: `done: no new inbox files in ${outcome.vault_label} (${already_ingested} already ingested, ${quarantined} quarantined, ${unreadable} unreadable)`,
-          };
-        }
-        return { text: identityBlock(outcome, outcome.vault_label) };
+        const outcome = await core.prepareNext(contract.vault.args(args));
+        return { text: formatNext(outcome) };
       },
     }),
 
@@ -85,42 +64,10 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       description:
         "Stage complete Markdown in an explicit run. Requires vault_label and run_id. The run supplies the source ID. For knowledge, pass the allocated or published ID and the note type. Pass target for a map. The index uses index.md. The first staged write sets the path.",
       mutates: true,
-      input: Type.Object({
-        vault_label: VAULT_LABEL,
-        run_id: RUN_ID,
-        kind: Type.String({ description: "source, knowledge, map or index" }),
-        action: Type.Optional(Type.String({ description: "create (default) or update" })),
-        id: Type.Optional(
-          Type.String({ description: "Allocated or published knowledge ID. A source ID must match the run." }),
-        ),
-        type: Type.Optional(Type.String({ description: "Knowledge type: concept, method, topic, question" })),
-        target: Type.Optional(Type.String({ description: "Map name or explicit target for map candidates" })),
-        slug: Type.Optional(
-          Type.String({
-            description:
-              "Readable file-name half, English words, e.g. 'motor imagery'. Defaults to the note's title; required when the title has no Latin letters.",
-          }),
-        ),
-        content: Type.String({ description: "Complete Markdown file, including YAML frontmatter" }),
-      }),
+      input: contract.stageWrite.schema,
       async run(args) {
-        const change = await core.stageWrite({
-          vault_label: args.vault_label,
-          run_id: args.run_id,
-          kind: args.kind,
-          ...(args.action !== undefined ? { action: args.action } : {}),
-          content: args.content,
-          ...(args.id ? { id: args.id } : {}),
-          ...(args.type !== undefined ? { type: args.type } : {}),
-          ...(args.target ? { target: args.target } : {}),
-          ...(args.slug ? { slug: args.slug } : {}),
-        });
-        const lines = [
-          `staged ${change.action} ${change.target}`,
-          change.id ? `id: ${change.id}` : undefined,
-          `staged_path: ${change.staged_path}`,
-        ].filter((line): line is string => line !== undefined);
-        return { text: lines.join("\n") };
+        const change = await core.stageWrite(contract.stageWrite.args(args));
+        return { text: formatChange(change) };
       },
     }),
 
@@ -129,27 +76,10 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       description:
         "Allocate a stable knowledge ID in an explicit run. Requires vault_label and run_id. A slug gives a path preview. Pass the returned id as `id` to wiki_write_stage_write.",
       mutates: true,
-      input: Type.Object({
-        vault_label: VAULT_LABEL,
-        run_id: RUN_ID,
-        type: Type.String({ description: "Knowledge type: concept, method, topic, question" }),
-        slug: Type.Optional(
-          Type.String({ description: "English words for the file name, when the title has no Latin letters" }),
-        ),
-      }),
+      input: contract.allocateId.schema,
       async run(args) {
-        const allocated = await core.allocateId({
-          vault_label: args.vault_label,
-          run_id: args.run_id,
-          type: args.type,
-          ...(args.slug !== undefined ? { slug: args.slug } : {}),
-        });
-        return {
-          text: [
-            `id: ${allocated.id}`,
-            allocated.target ? `target: ${allocated.target}` : "target: decided when you write the note",
-          ].join("\n"),
-        };
+        const allocated = await core.allocateId(contract.allocateId.args(args));
+        return { text: formatAllocation(allocated) };
       },
     }),
 
@@ -157,21 +87,9 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       name: "wiki_write_stage_read",
       description: "Read back a staged candidate by target path or staged path. Requires vault_label and run_id.",
       mutates: false,
-      input: Type.Object({
-        vault_label: VAULT_LABEL,
-        run_id: RUN_ID,
-        target: Type.Optional(
-          Type.String({ description: "Vault-relative target path, e.g. wiki/concepts/kn-motor-imagery-<tail>.md" }),
-        ),
-        path: Type.Optional(Type.String({ description: "Staged path inside the run, e.g. changes/wiki/..." })),
-      }),
+      input: contract.stageRead.schema,
       async run(args) {
-        const content = await core.stageRead({
-          vault_label: args.vault_label,
-          run_id: args.run_id,
-          ...(args.path !== undefined ? { path: args.path } : {}),
-          ...(args.target !== undefined ? { target: args.target } : {}),
-        });
+        const content = await core.stageRead(contract.stageRead.args(args));
         return { text: content };
       },
     }),
@@ -180,17 +98,10 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       name: "wiki_write_stage_list",
       description: "List the candidates staged for an explicit run. Requires vault_label and run_id.",
       mutates: false,
-      input: Type.Object({ vault_label: VAULT_LABEL, run_id: RUN_ID }),
+      input: contract.run.schema,
       async run(args) {
-        const result = await core.stageList({ vault_label: args.vault_label, run_id: args.run_id });
-        const lines = [`run ${result.run_id} (${result.status})`];
-        for (const change of result.changes) {
-          lines.push(
-            `${change.action} ${change.kind} ${change.target}${change.id ? ` id=${change.id}` : ""}`,
-          );
-        }
-        if (result.changes.length === 0) lines.push("no candidates yet");
-        return { text: lines.join("\n") };
+        const result = await core.stageList(contract.run.args(args));
+        return { text: formatStageList(result) };
       },
     }),
 
@@ -199,34 +110,21 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       description:
         "Validate the staged run and, only when lint passes, publish it: write files, copy the original, update the manifest and sync the index. Requires vault_label and run_id. The inbox file is left untouched. On lint errors it publishes nothing and returns the report.",
       mutates: true,
-      input: Type.Object({ vault_label: VAULT_LABEL, run_id: RUN_ID }),
+      input: contract.run.schema,
       async run(args) {
-        const result = await core.commit({ vault_label: args.vault_label, run_id: args.run_id });
-        if (!result.ok) {
-          const report = result.report ? `\n\n${formatLintReport(result.report)}` : "";
-          throw new Error(
-            `commit refused (${result.status}): ${result.error ?? "lint failed"}${report}`,
-          );
-        }
-        return {
-          text: [
-            `committed run ${result.run_id}`,
-            `published: ${result.published.join(", ") || "(nothing new)"}`,
-            `index_synced: ${result.index_synced ?? false}`,
-            `status: ${result.status}`,
-          ].join("\n"),
-        };
+        const result = await core.commit(contract.run.args(args));
+        return { text: formatCommit(result) };
       },
     }),
 
     defineTool({
       name: "wiki_write_abandon",
       description:
-        "Discard unpublished staging for an explicit run. Requires vault_label and run_id. The inbox input and retained audit records stay in place. Recover pending transactions first.",
+        "Discard unpublished staging for an explicit run. Requires vault_label and run_id. The inbox input and retained audit records stay in place. Pass failure_reason only for an irreparable input to count one failed attempt. Omit it for cancellation.",
       mutates: true,
-      input: Type.Object({ vault_label: VAULT_LABEL, run_id: RUN_ID }),
+      input: contract.abandon.schema,
       async run(args) {
-        const result = await core.abandon({ vault_label: args.vault_label, run_id: args.run_id });
+        const result = await core.abandon(contract.abandon.args(args));
         return { text: `abandoned run ${result.run_id}` };
       },
     }),
@@ -236,34 +134,11 @@ export function writeTools(core: WikiCore): ToolSpec[] {
       description:
         "Maintain the rebuildable search index of an explicit vault_label: sync from Markdown or rebuild it from scratch.",
       mutates: true,
-      input: Type.Object({
-        vault_label: VAULT_LABEL,
-        action: Type.Optional(Type.String({ description: "sync (default) or rebuild" })),
-      }),
+      input: contract.index.schema,
       async run(args) {
-        const status = await core.index({
-          vault_label: args.vault_label,
-          ...(args.action !== undefined ? { action: args.action as "sync" | "rebuild" } : {}),
-        });
-        return {
-          text: `index ${args.action ?? "sync"}: ${status.documents} documents${status.vectorError ? " (vector unavailable: " + status.vectorError + ")" : ""}`,
-        };
+        const status = await core.index(contract.index.args(args));
+        return { text: formatIndex(status, args.action) };
       },
     }),
   ];
-}
-
-function identityBlock(run: PreparedRun, vaultLabel: string): string {
-  return [
-    `vault_label: ${vaultLabel}`,
-    `run_id: ${run.run_id}`,
-    `source_id: ${run.source_id}`,
-    `input: ${run.input_path}`,
-    `original_file: ${run.input_original_name}`,
-    `sha256: ${run.input_sha256}`,
-    `staging: ingest-${run.run_id}`,
-    `remaining: ${run.remaining}`,
-    ``,
-    `Follow the wiki-ingest skill for this file. Pass vault_label and run_id on run-scoped calls.`,
-  ].join("\n");
 }

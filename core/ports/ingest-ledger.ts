@@ -12,6 +12,8 @@ export interface LedgerEntry {
   attempts: number;
   status: "failed" | "quarantined";
   last_error?: string;
+  /** A retry after an interrupted cleanup must not count the same run twice. */
+  last_run_id?: string;
   updated_at: string;
 }
 
@@ -25,6 +27,7 @@ export interface IngestLedger {
   load(): Promise<IngestLedgerData>;
   /** Count one failed attempt; `quarantined` once attempts reach `maxAttempts`. */
   recordAttempt(input: {
+    run_id: string;
     sha256: string;
     file: string;
     error: string;

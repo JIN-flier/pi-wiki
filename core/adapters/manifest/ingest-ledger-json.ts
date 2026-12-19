@@ -17,6 +17,7 @@ const ledgerSchema = Type.Object({
       attempts: Type.Integer({ minimum: 1 }),
       status: Type.Union([Type.Literal("failed"), Type.Literal("quarantined")]),
       last_error: Type.Optional(Type.String()),
+      last_run_id: Type.Optional(Type.String()),
       updated_at: Type.String(),
     }),
     { additionalProperties: false },
@@ -46,20 +47,17 @@ export class IngestLedgerJson implements IngestLedger {
     }
   }
 
-  async recordAttempt(input: {
-    sha256: string;
-    file: string;
-    error: string;
-    maxAttempts: number;
-  }): Promise<LedgerEntry> {
+  async recordAttempt(input: Parameters<IngestLedger["recordAttempt"]>[0]): Promise<LedgerEntry> {
     const data = await this.load();
     const previous = data.entries[input.sha256];
+    if (previous?.last_run_id === input.run_id) return previous;
     const attempts = (previous?.attempts ?? 0) + 1;
     const entry: LedgerEntry = {
       file: input.file,
       attempts,
       status: attempts >= input.maxAttempts ? "quarantined" : "failed",
       last_error: input.error,
+      last_run_id: input.run_id,
       updated_at: new Date().toISOString(),
     };
     data.entries[input.sha256] = entry;
