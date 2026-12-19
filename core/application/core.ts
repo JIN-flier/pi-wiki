@@ -139,7 +139,6 @@ export interface InitInput {
   vault_label: string;
   vault_path: string;
   project?: { root: string };
-  source?: "pi" | "mcp" | "cli";
 }
 
 export interface IndexInput extends VaultRunInput {
@@ -395,15 +394,7 @@ class Core implements WikiCore {
   }
 
   async init(input: InitInput): Promise<InitResult> {
-    const result = await runInit(
-      {
-        vault_label: input.vault_label,
-        vault_path: input.vault_path,
-        ...(input.project ? { project: input.project } : {}),
-        source: input.source ?? "cli",
-      },
-      { home: this.home, registryStore: this.registryStore },
-    );
+    const result = await runInit(input, { home: this.home, registryStore: this.registryStore });
     // Prove the label is usable without restarting this process.
     const snapshot = this.registryStore.snapshot();
     const root = snapshot.canonical[input.vault_label];
@@ -697,11 +688,11 @@ class Core implements WikiCore {
   }
 
   private async configHash(root: string): Promise<string> {
+    if (!isReadableVault(root)) throw new WikiError("UNAVAILABLE", `${root} is not a readable vault`);
     const file = join(root, ".wiki", "config.yaml");
     try {
       return sha256(await readFile(file));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
       throw new WikiError("INVALID_CONFIG", `${file}: ${messageOf(error)}`, { cause: error });
     }
   }

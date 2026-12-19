@@ -144,8 +144,9 @@ plus the project file when supplied.
    preserving other labels and server settings. Skip unchanged files.
    Reread the configurations and verify the label is usable before cleanup.
 
-A journal in `~/.pi/pi-wiki/init/` records created entries, hashes and config
-bytes before and after writes. If copying, registration or verification
+Before copying the template or replacing configuration, Core writes a journal
+in `~/.pi/pi-wiki/init/` with planned paths, file hashes and the original and
+expected configuration bytes. If copying, registration or verification
 fails, Core rolls back only changes it can still attribute to this attempt.
 It reports completed and unfinished work and whether retry is safe. After a
 crash, the next init cleans up completed journals or rolls back incomplete

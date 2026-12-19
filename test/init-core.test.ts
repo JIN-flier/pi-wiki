@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { createWikiCore } from "../core/application/core.ts";
@@ -45,7 +45,6 @@ test("the task example results in the documented YAML and project JSON while pre
     vault_label: "review-notes",
     vault_path: join(project, "knowledge"),
     project: { root: project },
-    source: "pi",
   });
   assert.equal(result.vault_label, "review-notes");
   assert.equal(result.vault_status, "created");
@@ -77,7 +76,7 @@ test("replaying init is idempotent and never rewrites notes or configs", async (
   await mkdir(project, { recursive: true });
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  const first = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const first = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } });
   const root = first.vault_root;
   const noteFile = join(root, "wiki", "concepts", "keep.md");
   await writeFile(noteFile, "# Keep me\n", "utf8");
@@ -87,7 +86,7 @@ test("replaying init is idempotent and never rewrites notes or configs", async (
   const noteStat = await stat(noteFile);
   await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
 
-  const second = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const second = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } });
   assert.equal(second.vault_status, "already-initialised");
   assert.equal(second.registry_status, "unchanged");
   assert.equal(second.project_status, "unchanged");
@@ -103,13 +102,13 @@ test("a valid vault with a missing registration is repaired without recopying", 
   await mkdir(project, { recursive: true });
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  const init = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const init = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } });
   const root = init.vault_root;
   await writeFile(join(root, "wiki", "concepts", "note.md"), "# Existing note\n", "utf8");
 
   // Remove registry entry only.
   await writeRegistry(home, {});
-  const repairedRegistry = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const repairedRegistry = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } });
   assert.equal(repairedRegistry.vault_status, "already-initialised");
   assert.equal(repairedRegistry.registry_status, "updated");
   assert.equal(repairedRegistry.project_status, "unchanged");
@@ -117,7 +116,7 @@ test("a valid vault with a missing registration is repaired without recopying", 
 
   // Remove project managed entry only.
   await writeProjectConfig(project, { managed: [], linked: [] });
-  const repairedProject = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const repairedProject = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } });
   assert.equal(repairedProject.vault_status, "already-initialised");
   assert.equal(repairedProject.registry_status, "unchanged");
   assert.equal(repairedProject.project_status, "updated");
@@ -147,7 +146,7 @@ test("conflicts refuse before writing and leave protected files byte-identical",
   ];
   for (const item of cases) {
     await assert.rejects(
-      core.init({ vault_label: item.label, vault_path: item.path, project: { root: project }, source: "pi" }),
+      core.init({ vault_label: item.label, vault_path: item.path, project: { root: project } }),
       item.pattern,
       `${item.label} -> ${item.path}`,
     );
@@ -157,7 +156,7 @@ test("conflicts refuse before writing and leave protected files byte-identical",
   await writeFile(join(occupied, "notes.md"), "# not a vault\n", "utf8");
   const occupiedBefore = await treeHashes(occupied);
   await assert.rejects(
-    core.init({ vault_label: "busy", vault_path: occupied, project: { root: project }, source: "pi" }),
+    core.init({ vault_label: "busy", vault_path: occupied, project: { root: project } }),
     /not empty|blocking entries/,
   );
   assert.deepEqual(await treeHashes(occupied), occupiedBefore);
@@ -167,7 +166,7 @@ test("conflicts refuse before writing and leave protected files byte-identical",
   await symlink(outside, link);
   const outsideBefore = await treeHashes(outside);
   await assert.rejects(
-    core.init({ vault_label: "linked-path", vault_path: link, project: { root: project }, source: "pi" }),
+    core.init({ vault_label: "linked-path", vault_path: link, project: { root: project } }),
     /symbolic link/,
   );
   assert.deepEqual(await treeHashes(outside), outsideBefore);
@@ -185,7 +184,7 @@ test("invalid registry or project config is rejected without overwriting invalid
   const core = createWikiCore({ home });
   t.after(() => core.close());
   await assert.rejects(
-    core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" }),
+    core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } }),
     /INVALID_CONFIG|invalid YAML/,
   );
   assert.equal(await readFile(join(home, ".pi", "pi-wiki.yaml"), "utf8"), badRegistry);
@@ -198,14 +197,14 @@ test("invalid registry or project config is rejected without overwriting invalid
   const badProject = '{"managed-vaults": "notes"}';
   await writeFile(join(project, ".pi", "pi-wiki.json"), badProject, "utf8");
   await assert.rejects(
-    core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" }),
+    core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } }),
     /must be an array/,
   );
   assert.equal(await readFile(join(project, ".pi", "pi-wiki.json"), "utf8"), badProject);
   assert.equal(existsSync(join(project, "knowledge")), false);
 });
 
-test("MCP init with no project context updates vault and registry but writes no project file", async (t) => {
+test("init with no project context updates vault and registry but writes no project file", async (t) => {
   const home = await makeHome(t);
   await writeRegistry(home, {});
   const cwd = join(home, "unrelated-cwd");
@@ -213,10 +212,12 @@ test("MCP init with no project context updates vault and registry but writes no 
   const target = join(home, "standalone-vault");
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  const result = await core.init({ vault_label: "standalone", vault_path: target, source: "mcp" });
+  const result = await core.init({ vault_label: "standalone", vault_path: target });
   assert.equal(result.project_path, null);
   assert.equal(result.project_status, "no-project-context");
   assert.ok(result.notices.some((line) => /no project context/.test(line)));
+  const replay = await core.init({ vault_label: "standalone", vault_path: target });
+  assert.deepEqual(result.notices, replay.notices);
   assert.equal(isInitialisedVault(target), true);
   assert.equal(existsSync(join(cwd, ".pi")), false);
   assert.equal(existsSync(join(process.cwd(), ".pi", "pi-wiki.json")) && resolve(process.cwd()) !== resolve(home), false);
@@ -230,12 +231,12 @@ test("relative init paths need a project context; ~/ and absolute paths work", a
   await writeRegistry(home, {});
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  await assert.rejects(core.init({ vault_label: "rel", vault_path: "knowledge", source: "mcp" }), /must be absolute/);
-  const tilde = await core.init({ vault_label: "home-vault", vault_path: "~/home-vault", source: "mcp" });
+  await assert.rejects(core.init({ vault_label: "rel", vault_path: "knowledge" }), /must be absolute/);
+  const tilde = await core.init({ vault_label: "home-vault", vault_path: "~/home-vault" });
   assert.equal(tilde.vault_root, join(home, "home-vault"));
   const project = join(home, "project");
   await mkdir(project, { recursive: true });
-  const relative = await core.init({ vault_label: "proj-vault", vault_path: "notes", project: { root: project }, source: "pi" });
+  const relative = await core.init({ vault_label: "proj-vault", vault_path: "notes", project: { root: project } });
   assert.equal(relative.vault_root, join(project, "notes"));
 });
 
@@ -254,7 +255,6 @@ test("in-process failure at each step rolls back all changes and retry succeeds"
           vault_label: "notes",
           vault_path: "knowledge",
           project: { root: project },
-          source: "pi",
           testHooks: {
             afterStep: (current) => {
               if (current === step) throw new Error(`injected failure at ${step}`);
@@ -270,11 +270,36 @@ test("in-process failure at each step rolls back all changes and retry succeeds"
     assert.equal(await readFile(join(project, ".pi", "pi-wiki.json"), "utf8"), projectBefore, `project untouched after ${step}`);
     assert.equal(existsSync(join(project, "knowledge")), false, `target removed after ${step}`);
 
-    const retry = await runInit({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" }, { home });
+    const retry = await runInit({ vault_label: "notes", vault_path: "knowledge", project: { root: project } }, { home });
     assert.equal(retry.verified, true, `retry succeeds after ${step}`);
     assert.equal(isInitialisedVault(join(project, "knowledge")), true);
   }
 });
+
+for (const point of ["template", "registry", "project"] as const) {
+  test(`Core recovers a crash immediately after the ${point} rename`, async (t) => {
+    const home = await makeHome(t);
+    const project = join(home, "project");
+    const path = join(project, "knowledge");
+    await mkdir(join(path, ".git"), { recursive: true });
+    const registry = await writeRegistry(home, {});
+    const projectFile = await writeProjectConfig(project, {});
+    const exitOnRename = { template: join(path, ".wiki"), registry, project: projectFile }[point];
+    const child = spawnSync(process.execPath, [CRASH, JSON.stringify({
+      home, project, path, label: "notes", exitOnRename,
+    })], { encoding: "utf8" });
+    assert.equal(child.status, 99, child.stderr);
+
+    const core = createWikiCore({ home });
+    t.after(() => core.close());
+    const result = await core.init({ vault_label: "notes", vault_path: path, project: { root: project } });
+    assert.equal(result.vault_status, point === "project" ? "already-initialised" : "created");
+    assert.equal(result.verified, true);
+    assert.ok(existsSync(join(path, ".git")));
+    assert.deepEqual(await readdir(join(runtimeStateDir(home), "init")), []);
+    assert.deepEqual((await core.listLibraries({ project: { root: project } })).libraries.map(item => item.label), ["notes"]);
+  });
+}
 
 test("process exit between writes is reconciled by the next init", async (t) => {
   for (const exitAfter of ["vault", "registry", "project", "verify"] as const) {
@@ -289,7 +314,6 @@ test("process exit between writes is reconciled by the next init", async (t) => 
         label: "notes",
         path: "knowledge",
         project,
-        source: "pi",
         exitAfter,
       })],
       { encoding: "utf8" },
@@ -300,7 +324,7 @@ test("process exit between writes is reconciled by the next init", async (t) => 
 
     const core = createWikiCore({ home });
     t.after(() => core.close());
-    const result = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project }, source: "pi" });
+    const result = await core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } });
     assert.equal(result.verified, true, `recovered after exit at ${exitAfter}`);
     assert.equal(isInitialisedVault(join(project, "knowledge")), true);
     const projectRead = await readProject(project);
@@ -310,6 +334,32 @@ test("process exit between writes is reconciled by the next init", async (t) => 
     assert.equal(disk.status, "ok");
     if (disk.status === "ok") assert.equal(disk.snapshot.canonical.notes, await import("../core/bootstrap/paths.ts").then((m) => m.canonicalizePath(join(project, "knowledge"))));
   }
+});
+
+test("a project edit before replacement survives both immediate rollback and recovery", async (t) => {
+  const home = await makeHome(t);
+  const project = join(home, "project");
+  const projectFile = await writeProjectConfig(project, {});
+  const registry = await writeRegistry(home, {});
+  const input = { vault_label: "notes", vault_path: "knowledge", project: { root: project } };
+  const edit = '{"managed-vaults": []}\n';
+  await assert.rejects(runInit({
+    ...input,
+    testHooks: {
+      async afterStep(step) {
+        if (step === "registry") await writeFile(projectFile, edit);
+      },
+    },
+  }, { home }), { code: "CONFLICT" });
+  const registryAfter = await readFile(registry, "utf8");
+  assert.match(registryAfter, /notes/);
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  await assert.rejects(core.init(input), { code: "CONFLICT" });
+  assert.equal(await readFile(projectFile, "utf8"), edit);
+  assert.equal(await readFile(registry, "utf8"), registryAfter);
+  assert.equal(isInitialisedVault(join(project, "knowledge")), true);
+  assert.equal((await readdir(join(runtimeStateDir(home), "init"))).length, 1);
 });
 
 test("an interrupted init that cannot be safely rolled back reports the journal and retry step", async (t) => {
@@ -323,7 +373,6 @@ test("an interrupted init that cannot be safely rolled back reports the journal 
         vault_label: "notes",
         vault_path: "knowledge",
         project: { root: project },
-        source: "pi",
         testHooks: {
           afterStep: async (step) => {
             if (step === "registry") {
@@ -340,8 +389,18 @@ test("an interrupted init that cannot be safely rolled back reports the journal 
       /could not be fully rolled back/.test(error.message) && /journal kept at/.test(error.details ?? ""),
   );
   assert.equal(existsSync(join(home, ".pi", "pi-wiki", "init")), true);
-  const journalFiles = await import("node:fs/promises").then((fs) => fs.readdir(join(home, ".pi", "pi-wiki", "init")));
-  assert.equal(journalFiles.length > 0, true);
+  const journalDir = join(runtimeStateDir(home), "init");
+  const journalFiles = await readdir(journalDir);
+  assert.equal(journalFiles.length, 1);
+  const registry = await readRegistryDisk(join(home, ".pi", "pi-wiki.yaml"), home);
+  assert.equal(registry.status, "ok");
+  assert.equal(registry.snapshot.canonical.notes, join(project, "knowledge"));
+  const core = createWikiCore({ home });
+  t.after(() => core.close());
+  await assert.rejects(core.init({ vault_label: "notes", vault_path: "knowledge", project: { root: project } }),
+    { code: "CONFLICT" });
+  assert.deepEqual(await readdir(journalDir), journalFiles);
+  assert.equal(await readFile(join(project, "knowledge", "index.md"), "utf8"), "# externally changed\n");
 });
 
 test("two CLI processes registering different labels to one project lose no update", async (t) => {
@@ -414,7 +473,7 @@ test("a damaged init journal blocks new writes and is retained", async (t) => {
   const target = join(home, "vault");
   for (const data of ["{", "{}"]) {
     await writeFile(file, data);
-    await assert.rejects(runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home }), {
+    await assert.rejects(runInit({ vault_label: "fresh", vault_path: target }, { home }), {
       code: "CONFLICT", message: /interrupted\.json/,
     });
     assert.equal(await readFile(file, "utf8"), data);

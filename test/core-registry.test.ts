@@ -147,7 +147,7 @@ test("an invalid reload keeps the last valid snapshot and reports it; init refus
   const project = join(home, "project");
   await mkdir(project, { recursive: true });
   await assert.rejects(
-    core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" }),
+    core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project } }),
     /INVALID_CONFIG|invalid YAML/,
   );
   assert.equal(await readFile(registry, "utf8"), broken, "invalid disk file must not be replaced from the old snapshot");
@@ -160,7 +160,7 @@ test("a missing global config is an error until init creates one; startup path r
   await assert.rejects(core.listLibraries(), /INVALID_CONFIG|missing/);
   const project = join(home, "project");
   await mkdir(project, { recursive: true });
-  const result = await core.init({ vault_label: "first", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const result = await core.init({ vault_label: "first", vault_path: "knowledge", project: { root: project } });
   assert.equal(result.registry_status, "created");
   assert.deepEqual((await core.listLibraries()).libraries.map((item) => item.label), ["first"]);
 });

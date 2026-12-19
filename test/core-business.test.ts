@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -121,6 +121,18 @@ test("selecting a label never authorizes remote embeddings; the host profile mus
     { retriever: "vector", message: "Remote model not authorized for this library" },
   ]);
   assert.ok(searched.hits.some((hit) => hit.id === id));
+});
+
+test("maintenance refuses a missing vault even after priming the write cache", async (t) => {
+  const w = await world(t);
+  const key = { vault_label: "v" };
+  await w.core.index(key);
+  await rm(w.vault, { recursive: true });
+  await expectCode(w.core.index(key), "UNAVAILABLE");
+  assert.equal(existsSync(w.vault), false);
+  await mkdir(w.vault);
+  await expectCode(w.core.index(key), "UNAVAILABLE");
+  assert.equal(existsSync(join(w.vault, ".wiki")), false);
 });
 
 test("commit is idempotent, a committed run refuses staging, and a repeated index failure keeps index_pending", async (t) => {

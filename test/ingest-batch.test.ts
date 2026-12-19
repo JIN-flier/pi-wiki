@@ -127,7 +127,7 @@ test("one /wiki-ingest drains the whole inbox without touching it", async (t) =>
   await mkdir(project, { recursive: true });
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  const init = await core.init({ vault_label: "batch", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const init = await core.init({ vault_label: "batch", vault_path: "knowledge", project: { root: project } });
   const root = init.vault_root;
   const label = "batch";
 

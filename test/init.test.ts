@@ -86,7 +86,7 @@ test("the initialised directory equals the shipped template and holds no runtime
   await mkdir(project, { recursive: true });
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project } });
   const root = join(project, "knowledge");
   assert.deepEqual(await hashTree(root), await shippedFiles());
 });
@@ -100,7 +100,7 @@ test("derived runtime files in the template working tree are never copied", asyn
   await writeFile(join(template, ".wiki", "staging", "leftover.json"), "{}", "utf8");
   const home = await makeHome(t);
   const target = join(home, "vault");
-  const result = await runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home, templateRoot: template });
+  const result = await runInit({ vault_label: "fresh", vault_path: target }, { home, templateRoot: template });
   assert.equal(result.vault_status, "created");
   assert.deepEqual(await hashTree(target), await shippedFiles());
 });
@@ -112,7 +112,7 @@ test("a freshly initialised vault ships a ready empty search index", async (t) =
   await mkdir(project, { recursive: true });
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project } });
   const root = join(project, "knowledge");
   assert.equal(inspectIndex(join(root, ".wiki", "index.db"), root).status, "ready");
   const result = await core.search({ query: "anything", project: { root: project } });
@@ -136,7 +136,7 @@ test("a non-empty directory is refused with diagnostics and left untouched", asy
     const core = createWikiCore({ home });
     t.after(() => core.close());
     await assert.rejects(
-      core.init({ vault_label: "fresh", vault_path: target, project: { root: project }, source: "pi" }),
+      core.init({ vault_label: "fresh", vault_path: target, project: { root: project } }),
       new RegExp(expected.replace(".", "\\.")),
       label,
     );
@@ -167,7 +167,7 @@ test("tooling directories alone do not block init", async (t) => {
     await setup(target);
     const core = createWikiCore({ home });
     t.after(() => core.close());
-    const result = await core.init({ vault_label: "fresh", vault_path: target, project: { root: project }, source: "pi" });
+    const result = await core.init({ vault_label: "fresh", vault_path: target, project: { root: project } });
     assert.equal(result.vault_status, "created", label);
     assert.equal(existsSync(join(target, "index.md")), true);
     assert.equal(existsSync(join(target, ".wiki", "config.yaml")), true);
@@ -185,7 +185,7 @@ test("a half-initialised directory is refused, not mistaken for a vault", async 
   const core = createWikiCore({ home });
   t.after(() => core.close());
   await assert.rejects(
-    core.init({ vault_label: "fresh", vault_path: target, project: { root: project }, source: "pi" }),
+    core.init({ vault_label: "fresh", vault_path: target, project: { root: project } }),
     /blocking entries: \.wiki|not empty/i,
   );
   assert.equal(existsSync(join(target, "index.md")), false);
@@ -198,12 +198,12 @@ test("an initialised vault is reported as such and not rewritten", async (t) => 
   await mkdir(project, { recursive: true });
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project } });
   const root = join(project, "knowledge");
   const stamp = async () =>
     Object.fromEntries(await Promise.all((await files(root)).map(async (path) => [path, (await stat(join(root, path))).mtimeMs])));
   const before = await stamp();
-  const second = await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const second = await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project } });
   assert.equal(second.vault_status, "already-initialised");
   assert.equal(second.registry_status, "unchanged");
   assert.equal(second.project_status, "unchanged");
@@ -217,7 +217,7 @@ test("a failed copy leaves nothing behind and can be retried", async (t) => {
   const link = join(template, "wiki", "concepts", "linked.md");
   await symlink(join(template, "index.md"), link);
   const target = await scratch(t);
-  const init = () => runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home, templateRoot: template });
+  const init = () => runInit({ vault_label: "fresh", vault_path: target }, { home, templateRoot: template });
   await assert.rejects(init(), { code: "CONFLICT", message: /copying the template/ });
   assert.deepEqual(await readdir(target), []);
   await rm(link);
@@ -268,7 +268,7 @@ test("the copy is ingestible and passes vault lint through Core", async (t) => {
   await mkdir(project, { recursive: true });
   const core = createWikiCore({ home });
   t.after(() => core.close());
-  const init = await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project }, source: "pi" });
+  const init = await core.init({ vault_label: "fresh", vault_path: "knowledge", project: { root: project } });
   const dir = init.vault_root;
   const lint = await core.lint({ vault_label: "fresh", scope: "vault", project: { root: project } });
   assert.equal(lint.ok, true, JSON.stringify(lint.errors));

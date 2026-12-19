@@ -26,7 +26,6 @@ async function setup(t: TestContext) {
     vault_label: LABEL,
     vault_path: "knowledge",
     project: { root: project },
-    source: "pi",
   });
   const { pi, tools, commands, sent } = fakePi();
   registerIngestCommand(pi as never, core);

@@ -32,7 +32,6 @@ export function writeTools(core: WikiCore): ToolSpec[] {
         const result = await core.init({
           vault_label: args.vault_label,
           vault_path: args.vault_path,
-          source: "mcp",
         });
         const report = renderInitResult(result);
         return { text: report.lines.join("\n") };

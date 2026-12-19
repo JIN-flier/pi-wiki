@@ -8,11 +8,12 @@
  * interrupted process leaves a journal that the next init reconciles before
  * doing anything else. Replaying the same request is idempotent.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { ConfigError, TEMPLATE_ROOT, loadConfig } from "../bootstrap/config.ts";
 import {
+  assertConfinedAbsoluteSync,
   canonicalizePath,
   globalConfigPath,
   homeDirectory,
@@ -24,6 +25,7 @@ import {
 } from "../bootstrap/paths.ts";
 import {
   assertLabelAccess,
+  parseProjectConfig,
   readProjectConfigDisk,
   serializeProjectConfig,
   validateProjectReferences,
@@ -50,14 +52,11 @@ const NON_BLOCKING_ENTRIES = new Set([".git", ".pi", ".agent"]);
 /** `.wiki` template entries that init copies; the rest is vault runtime state. */
 const TEMPLATE_WIKI_ENTRIES = new Set(["config.yaml", "index.db"]);
 
-export type InitSource = "pi" | "mcp" | "cli";
-
 export interface InitRequest {
   vault_label: string;
   vault_path: string;
   /** Host-provided project context. MCP has none. */
   project?: { root: string };
-  source: InitSource;
   /** Internal test seam: observe progress or simulate a crash. */
   testHooks?: { afterStep?: (step: InitStep) => void | Promise<void> };
 }
@@ -87,6 +86,7 @@ interface InitJournal {
   created_root: boolean;
   created_entries: Array<{ path: string; type: "file" | "dir"; sha256?: string }>;
   registry_before: string | null;
+  /** Planned bytes, persisted before the rename. Null means no write. */
   registry_written: string | null;
   project_before: string | null;
   project_written: string | null;
@@ -116,44 +116,35 @@ async function readTextIfExists(file: string): Promise<string | null> {
   }
 }
 
-async function writeTextAtomic(file: string, text: string): Promise<void> {
-  const temp = `${file}.${process.pid}-${Math.random().toString(16).slice(2)}.tmp`;
-  await mkdir(dirname(file), { recursive: true });
+async function replaceConfig(file: string, expected: string | null, text: string | null): Promise<void> {
+  const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temp, text, { encoding: "utf8", flag: "wx" });
-    await rename(temp, file);
-  } finally {
-    await rm(temp, { force: true });
-  }
-}
-
-async function assertSafeConfigFilePath(file: string, root: string): Promise<void> {
-  const realRoot = await canonicalizePath(root);
-  const canonical = await canonicalizePath(file);
-  if (!isInsidePath(realRoot, canonical)) {
-    throw new WikiError("CONFLICT", `configuration path escapes its root: ${file}`);
-  }
-  const rel = relative(realRoot, canonical);
-  let current = realRoot;
-  for (const part of rel.split(sep).filter(Boolean)) {
-    current = join(current, part);
-    try {
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) {
-        throw new WikiError("CONFLICT", `configuration path contains a symbolic link: ${current}`);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
-      throw error;
+    if (text !== null) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(temp, text, { encoding: "utf8", flag: "wx" });
     }
+    if (await readTextIfExists(file) !== expected) throw new Error(`${file} changed by someone else`);
+    if (text === null) await rm(file);
+    else await rename(temp, file);
+  } finally {
+    if (text !== null) await rm(temp, { force: true });
   }
 }
 
-async function treeManifest(root: string): Promise<Array<{ path: string; type: "file" | "dir"; sha256?: string }>> {
-  const result: Array<{ path: string; type: "file" | "dir"; sha256?: string }> = [];
+function assertSafeConfigFilePath(file: string, root: string): void {
+  try {
+    assertConfinedAbsoluteSync(root, file, "configuration path");
+  } catch (cause) {
+    throw new WikiError("CONFLICT", String(cause), { cause });
+  }
+}
+
+async function templateManifest(root: string): Promise<InitJournal["created_entries"]> {
+  const result: InitJournal["created_entries"] = [];
   async function walk(dir: string, prefix: string): Promise<void> {
     for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (prefix === ".wiki" && !TEMPLATE_WIKI_ENTRIES.has(entry.name)) continue;
       const full = join(dir, entry.name);
       if (entry.isSymbolicLink()) {
         throw new WikiError("CONFLICT", `template must not contain symbolic links: ${full}`);
@@ -170,57 +161,29 @@ async function treeManifest(root: string): Promise<Array<{ path: string; type: "
   return result;
 }
 
-async function copyTemplateTracked(templateRoot: string, target: string): Promise<InitJournal["created_entries"]> {
-  const created: InitJournal["created_entries"] = [];
-  const scratch = join(target, `.wiki-init-${process.pid}-${Math.random().toString(16).slice(2, 10)}`);
-  const moved: string[] = [];
-  try {
-    await mkdir(scratch, { recursive: true });
-    await copyTemplateContents(templateRoot, scratch, "");
-    for (const entry of (await readdir(scratch)).sort()) {
-      const from = join(scratch, entry);
-      const to = join(target, entry);
-      await rename(from, to);
-      moved.push(entry);
-      const info = await lstat(to);
-      if (info.isDirectory()) {
-        created.push({ path: entry, type: "dir" });
-        const manifest = await treeManifest(to);
-        for (const item of manifest) created.push({ ...item, path: `${entry}/${item.path}` });
-      } else if (info.isFile()) {
-        created.push({ path: entry, type: "file", sha256: sha256Text(await readFile(to)) });
-      }
-    }
-  } catch (error) {
-    for (const entry of moved) await rm(join(target, entry), { recursive: true, force: true });
-    await rm(scratch, { recursive: true, force: true });
-    throw error;
-  }
-  await rm(scratch, { recursive: true, force: true });
-  return created;
+function stagingName(journal: InitJournal): string {
+  return `.wiki-init-${journal.id}`;
 }
 
-async function copyTemplateContents(source: string, destination: string, prefix: string): Promise<void> {
-  for (const entry of (await readdir(source, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (prefix === ".wiki" && !TEMPLATE_WIKI_ENTRIES.has(entry.name)) continue;
-    if (entry.isSymbolicLink()) {
-      throw new WikiError("CONFLICT", `template must not contain symbolic links: ${join(source, entry.name)}`);
-    }
-    const from = join(source, entry.name);
-    const to = join(destination, entry.name);
-    if (entry.isDirectory()) {
-      await mkdir(to, { recursive: true });
-      await copyTemplateContents(from, to, rel);
-    } else {
-      await copyFile(from, to);
-    }
+async function copyTemplate(templateRoot: string, journal: InitJournal): Promise<void> {
+  const target = journal.vault_root;
+  const scratch = join(target, stagingName(journal));
+  await mkdir(scratch);
+  for (const entry of journal.created_entries) {
+    const to = join(scratch, entry.path);
+    if (entry.type === "dir") await mkdir(to);
+    else await copyFile(join(templateRoot, entry.path), to);
   }
+  for (const name of await readdir(scratch)) {
+    const to = join(target, name);
+    if (existsSync(to)) throw new Error(`${to} appeared during init`);
+    await rename(join(scratch, name), to);
+  }
+  await rmdir(scratch);
 }
 
 interface TargetClassification {
   kind: "missing" | "empty" | "vault" | "occupied";
-  existed: boolean;
   blocking: string[];
 }
 
@@ -233,7 +196,7 @@ async function classifyTarget(canonicalTarget: string, templateRoot: string): Pr
     info = await lstat(canonicalTarget);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { kind: "missing", existed: false, blocking: [] };
+      return { kind: "missing", blocking: [] };
     }
     throw error;
   }
@@ -254,11 +217,11 @@ async function classifyTarget(canonicalTarget: string, templateRoot: string): Pr
         `${canonicalTarget} looks like a vault but its .wiki/config.yaml is invalid: ${String(error)}`,
       );
     }
-    return { kind: "vault", existed: true, blocking: [] };
+    return { kind: "vault", blocking: [] };
   }
   const blocking = entries.filter((entry) => !NON_BLOCKING_ENTRIES.has(entry));
-  if (blocking.length === 0) return { kind: "empty", existed: true, blocking: [] };
-  return { kind: "occupied", existed: true, blocking };
+  if (blocking.length === 0) return { kind: "empty", blocking: [] };
+  return { kind: "occupied", blocking };
 }
 
 /** All `.wiki` config markers are checked again after a copy. */
@@ -276,159 +239,113 @@ async function assertVaultComplete(root: string): Promise<void> {
   }
 }
 
-
-async function assertCreatedTreeOwned(journal: InitJournal): Promise<string[]> {
-  const problems: string[] = [];
-  const createdSet = new Set(journal.created_entries.map((entry) => entry.path));
-  for (const entry of journal.created_entries) {
-    if (entry.type !== "dir") continue;
-    const full = join(journal.vault_root, entry.path);
-    try {
-      for (const child of await readdir(full)) {
-        const rel = `${entry.path}/${child}`;
-        if (!createdSet.has(rel)) problems.push(`${full} contains ${child}, which this init did not create`);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") problems.push(`${full}: ${String(error)}`);
+// A crash can leave some top-level entries in staging and others in the
+// target. Validate both locations before changing any file or configuration.
+async function ownedEntries(journal: InitJournal): Promise<InitJournal["created_entries"]> {
+  const entries = journal.created_entries;
+  const scratch = stagingName(journal);
+  const root = journal.vault_root;
+  if (!existsSync(root)) return [];
+  if (!(await lstat(root)).isDirectory()) throw new Error(`${root} is no longer a directory`);
+  const expected = new Map(entries.map((entry) => [entry.path, entry]));
+  const owned: InitJournal["created_entries"] = [];
+  const seen = new Set<string>();
+  async function visit(path: string, rel: string): Promise<void> {
+    const full = join(root, path);
+    const entry = expected.get(rel);
+    if (!entry || seen.has(rel)) throw new Error(`${full} was not created by this init`);
+    seen.add(rel);
+    const info = await lstat(full);
+    owned.push({ ...entry, path });
+    if (entry.type === "dir") {
+      if (!info.isDirectory()) throw new Error(`${full} is no longer a directory`);
+      for (const name of await readdir(full)) await visit(`${path}/${name}`, `${rel}/${name}`);
+    } else if (!info.isFile() || sha256Text(await readFile(full)) !== entry.sha256) {
+      throw new Error(`${full} changed after creation`);
     }
   }
-  if (journal.created_root) {
-    const topLevel = new Set(journal.created_entries.map((entry) => entry.path.split("/")[0]!));
-    try {
-      for (const child of await readdir(journal.vault_root)) {
-        if (!topLevel.has(child)) problems.push(`${journal.vault_root} contains ${child}, which this init did not create`);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") problems.push(`${journal.vault_root}: ${String(error)}`);
+  for (const name of await readdir(root)) {
+    if (name === scratch && entries.length) {
+      const dir = join(root, name);
+      if (!(await lstat(dir)).isDirectory()) throw new Error(`${dir} is no longer a directory`);
+      owned.push({ path: name, type: "dir" });
+      for (const child of await readdir(dir)) await visit(`${name}/${child}`, child);
+    } else if (journal.created_root || expected.has(name)) {
+      await visit(name, name);
     }
   }
-  return problems;
+  return owned;
 }
 
-async function reconcileJournal(journal: InitJournal, registryStore: RegistryStore | undefined): Promise<void> {
-  const hashes = sha256Text(`${journal.vault_label}\0${journal.vault_root}\0${journal.project_config ?? ""}`);
-  const file = journal.global_config;
-  // Determine whether the operation completed.
-  const registryRead = await readRegistryDisk(file);
-  const registryHas = registryRead.status === "ok" &&
-    registryRead.snapshot.canonical[journal.vault_label] === journal.vault_root;
-  let projectHas = journal.project_config === null;
+function configWrites(journal: InitJournal) {
+  const configs = [
+    { file: journal.global_config, before: journal.registry_before, written: journal.registry_written },
+  ];
   if (journal.project_config) {
-    const projectRead = await readProjectConfigDisk(journal.project_config);
-    projectHas = projectRead.status === "ok" && projectRead.config.managed.includes(journal.vault_label);
+    configs.push({ file: journal.project_config, before: journal.project_before, written: journal.project_written });
   }
-  let vaultOk = false;
-  try {
-    vaultOk = isInitialisedVault(journal.vault_root);
-    if (vaultOk) await assertVaultComplete(journal.vault_root);
-  } catch {
-    vaultOk = false;
-  }
+  return configs;
+}
 
-  if (registryHas && projectHas && vaultOk) {
-    await rm(journalPathFromJournal(journal), { force: true });
-    if (registryStore && registryRead.status === "ok") registryStore.adopt(registryRead.snapshot);
-    return;
-  }
-
-  // Try to roll back only when the current bytes still match what this
-  // transaction wrote (or its recorded pre-image).
-  let safe = true;
-  const rollbackBlocks: string[] = [];
-  const currentRegistry = await readTextIfExists(file);
-  if (journal.registry_written !== null) {
-    if (currentRegistry !== journal.registry_written && currentRegistry !== journal.registry_before) {
-      safe = false;
-      rollbackBlocks.push(`${file} changed by someone else`);
+async function rollback(journal: InitJournal): Promise<void> {
+  const configs = configWrites(journal);
+  const owned = await ownedEntries(journal);
+  const restore = [];
+  for (const config of configs) {
+    const current = await readTextIfExists(config.file);
+    if (current === config.before) continue;
+    if (config.written === null || current !== config.written) {
+      throw new Error(`${config.file} changed by someone else`);
     }
+    restore.push(config);
   }
-  if (journal.project_config && journal.project_written !== null) {
-    const currentProject = await readTextIfExists(journal.project_config);
-    if (currentProject !== journal.project_written && currentProject !== journal.project_before) {
-      safe = false;
-      rollbackBlocks.push(`${journal.project_config} changed by someone else`);
-    }
+  // Restore references before deleting the vault. A failed restore must leave
+  // both the vault and the journal available for a subsequent recovery.
+  for (const { file, before, written } of restore.reverse()) {
+    await replaceConfig(file, written, before);
   }
-  // Every entry this operation created must still be byte-identical before removal.
-  for (const entry of journal.created_entries) {
+  for (const { file, before } of configs) {
+    if (await readTextIfExists(file) !== before) throw new Error(`rollback did not restore ${file}`);
+  }
+  for (const entry of owned.reverse()) {
     const full = join(journal.vault_root, entry.path);
-    try {
-      const info = await lstat(full);
-      if (entry.type === "file") {
-        if (!info.isFile() || sha256Text(await readFile(full)) !== entry.sha256) {
-          safe = false;
-          rollbackBlocks.push(`${full} changed after creation`);
-        }
-      } else if (!info.isDirectory()) {
-        safe = false;
-        rollbackBlocks.push(`${full} is no longer a directory`);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        safe = false;
-        rollbackBlocks.push(String(error));
-      }
-    }
+    if (entry.type === "dir") await rmdir(full);
+    else await rm(full);
   }
-  if (safe) {
-    const foreign = await assertCreatedTreeOwned(journal);
-    if (foreign.length > 0) {
-      safe = false;
-      rollbackBlocks.push(...foreign);
-    }
-  }
-  if (!safe) {
-    throw new WikiError(
-      "CONFLICT",
-      `an interrupted init for "${journal.vault_label}" at ${journal.vault_root} cannot be rolled back automatically`,
-      { details: `left untouched: ${rollbackBlocks.join("; ")}. Inspect ${journalPathFromJournal(journal)} and retry the same init request after resolving it.` },
-    );
-  }
-
-  // Remove created files first, then created directories only when empty.
-  const created = [...journal.created_entries].sort((a, b) => {
-    if (a.type !== b.type) return a.type === "file" ? -1 : 1;
-    return b.path.length - a.path.length;
-  });
-  for (const entry of created) {
-    const full = join(journal.vault_root, entry.path);
-    try {
-      if (entry.type === "file") await rm(full, { force: true });
-      else await rmdir(full);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw new WikiError("CONFLICT", `init rollback could not remove ${full}: ${String(error)}`);
-      }
-    }
-  }
-  if (journal.created_root && existsSync(journal.vault_root)) {
-    try {
-      await rmdir(journal.vault_root);
-    } catch (error) {
-      throw new WikiError("CONFLICT", `init rollback could not remove ${journal.vault_root}: ${String(error)}`);
-    }
-  }
-  if (journal.registry_written !== null) {
-    if (journal.registry_before === null) await rm(file, { force: true });
-    else await writeTextAtomic(file, journal.registry_before);
-  }
-  if (journal.project_config && journal.project_written !== null) {
-    if (journal.project_before === null) await rm(journal.project_config, { force: true });
-    else await writeTextAtomic(journal.project_config, journal.project_before);
-  }
+  if (journal.created_root && existsSync(journal.vault_root)) await rmdir(journal.vault_root);
   if (journal.registry_dir_created) await rmdir(dirname(journal.global_config)).catch(() => undefined);
   if (journal.project_config && journal.project_dir_created) {
     await rmdir(dirname(journal.project_config)).catch(() => undefined);
   }
   await rm(journalPathFromJournal(journal), { force: true });
-  // Verify the rollback really restored the pre-state.
-  const after = await readTextIfExists(file);
-  if (after !== journal.registry_before) {
-    throw new WikiError(
-      "CONFLICT",
-      `init rollback did not restore ${file}; inspect it before retrying`,
-      { details: `journal retained at ${journalPathFromJournal(journal)} (${hashes})` },
-    );
+}
+
+async function reconcileJournal(journal: InitJournal, registryStore: RegistryStore | undefined): Promise<void> {
+  const file = journalPathFromJournal(journal);
+  try {
+    assertSafeConfigFilePath(journal.global_config, journal.home);
+    if (journal.project_config) assertSafeConfigFilePath(journal.project_config, dirname(dirname(journal.project_config)));
+    if (journal.status === "in-progress" && isInitialisedVault(journal.vault_root) &&
+        !existsSync(join(journal.vault_root, stagingName(journal)))) {
+      const registry = await readRegistryDisk(journal.global_config, journal.home);
+      const project = journal.project_config ? await readProjectConfigDisk(journal.project_config) : null;
+      if (registry.status === "ok" && registry.snapshot.canonical[journal.vault_label] === journal.vault_root &&
+          (!project || (project.status === "ok" && project.config.managed.includes(journal.vault_label)))) {
+        await assertVaultComplete(journal.vault_root);
+        for (const { file, before, written } of configWrites(journal)) {
+          if (await readTextIfExists(file) !== (written ?? before)) throw new Error(`${file} changed by someone else`);
+        }
+        registryStore?.adopt(registry.snapshot);
+        await rm(file, { force: true });
+        return;
+      }
+    }
+    await rollback(journal);
+  } catch (error) {
+    throw new WikiError("CONFLICT", `interrupted init for "${journal.vault_label}" could not be recovered`, {
+      cause: error,
+      details: `${String(error)}. Inspect ${file} and retry the same init request after resolving it.`,
+    });
   }
 }
 
@@ -444,23 +361,32 @@ async function recoverPending(home: string, registryStore: RegistryStore | undef
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return;
   }
-  for (const name of files.sort()) {
-    if (!name.endsWith(".json")) continue;
-    const file = join(journalDir(home), name);
+  async function readJournal(file: string): Promise<InitJournal | null> {
     let journal: InitJournal;
     try {
       journal = JSON.parse(await readFile(file, "utf8")) as InitJournal;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw new WikiError("CONFLICT", `Cannot read init journal ${file}: ${String(error)}`, { cause: error });
     }
-    if (journal?.version !== 1 || typeof journal.vault_root !== "string" || typeof journal.global_config !== "string") {
+    if (journal?.version !== 1 || journal.home !== home || journal.global_config !== globalConfigPath(home) ||
+        typeof journal.vault_root !== "string" || !Array.isArray(journal.created_entries) ||
+        journalPathFromJournal(journal) !== file) {
       throw new WikiError("CONFLICT", `Invalid init journal: ${file}`);
     }
+    return journal;
+  }
+  for (const name of files.sort()) {
+    if (!name.endsWith(".json")) continue;
+    const file = join(journalDir(home), name);
+    const journal = await readJournal(file);
+    if (!journal) continue;
     const keys = [journal.global_config, journal.vault_root];
     if (journal.project_config) keys.push(journal.project_config);
     await withLocks(keys, async () => {
-      await reconcileJournal(journal, registryStore);
+      // The active writer may have finished or failed while we waited.
+      const current = await readJournal(file);
+      if (current) await reconcileJournal(current, registryStore);
     }, { stateDir: runtimeStateDir(home) });
   }
 }
@@ -530,8 +456,8 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
   const canonicalTarget = await canonicalizePath(resolvedTarget);
   const templateRoot = await canonicalizePath(deps.templateRoot ?? TEMPLATE_ROOT);
 
-  await assertSafeConfigFilePath(registryPath, home);
-  if (projectFile && projectRoot) await assertSafeConfigFilePath(projectFile, projectRoot);
+  assertSafeConfigFilePath(registryPath, home);
+  if (projectFile && projectRoot) assertSafeConfigFilePath(projectFile, projectRoot);
 
   const lockKeys = [registryPath, canonicalTarget];
   if (projectFile) lockKeys.push(projectFile);
@@ -540,6 +466,8 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
 
   return withLocks(lockKeys, async () => {
     // Re-read everything under the locks.
+    assertSafeConfigFilePath(registryPath, home);
+    if (projectFile && projectRoot) assertSafeConfigFilePath(projectFile, projectRoot);
     const registryRead = await readRegistryDisk(registryPath, home);
     if (registryRead.status === "invalid") throw registryRead.error;
     let registryConfig: GlobalConfig;
@@ -554,7 +482,7 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
       registryBefore = null;
       registryTextHash = "";
     }
-    if (registryBefore === null && registryRead.status === "ok") {
+    if (registryRead.status === "ok" && (registryBefore === null || sha256Text(registryBefore) !== registryTextHash)) {
       throw new WikiError("INVALID_CONFIG", `${registryPath}: changed while being read`);
     }
 
@@ -566,12 +494,8 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
     };
     let projectBefore: string | null = null;
     if (projectFile) {
-      const projectRead = await readProjectConfigDisk(projectFile);
-      if (projectRead.status === "invalid") throw projectRead.error;
-      if (projectRead.status === "ok") {
-        projectConfig = { ...projectRead.config };
-        projectBefore = await readTextIfExists(projectFile);
-      }
+      projectBefore = await readTextIfExists(projectFile);
+      if (projectBefore !== null) projectConfig = parseProjectConfig(projectBefore, projectFile);
     }
 
     // Validate existing project references against the on-disk registry,
@@ -625,12 +549,13 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
     const projectNeedsLabel = projectFile !== null && !projectConfig.managed.includes(label);
     const needsTemplate = classification.kind === "missing" || classification.kind === "empty";
     const projectExists = projectBefore !== null;
+    const notices = projectFile === null
+      ? ["project configuration was not updated: no project context was supplied to init"]
+      : [];
     if (!registryNeedsLabel && !projectNeedsLabel && !needsTemplate) {
       // Idempotent replay: still verify and refresh.
-      const finalConfig = registryConfig;
-      const snapshot = await buildSnapshot(finalConfig, registryPath, sha256Text(registryBefore ?? ""));
-      deps.registryStore?.adopt(snapshot);
       await assertVaultComplete(canonicalTarget);
+      deps.registryStore?.adopt(preSnapshot);
       return {
         vault_label: label,
         vault_root: canonicalTarget,
@@ -640,80 +565,63 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
         project_path: projectFile,
         project_status: projectFile === null ? "no-project-context" : "unchanged",
         verified: true,
-        notices: projectFile === null
-          ? ["project configuration was not updated: no project context was supplied to init"]
-          : [],
+        notices,
       };
     }
 
     const journalPath = journalFile(home, label, canonicalTarget, projectFile);
-    const registryDirCreated = !existsSync(dirname(registryPath));
-    const projectDirCreated = projectFile !== null && !existsSync(dirname(projectFile));
-    let journal: InitJournal = {
+    if (registryNeedsLabel) registryConfig.vaults[label] = { path: canonicalTarget, rawPath: canonicalTarget };
+    const journal: InitJournal = {
       version: 1,
-      id: sha256Text(`${Date.now()}-${Math.random()}`).slice(0, 16),
+      id: randomUUID(),
       home,
       vault_label: label,
       vault_root: canonicalTarget,
       global_config: registryPath,
       project_config: projectFile,
-      created_root: false,
+      created_root: classification.kind === "missing",
       created_entries: [],
       registry_before: registryBefore,
-      registry_written: null,
+      registry_written: registryNeedsLabel
+        ? serializeGlobalConfig(registryConfig, { includeServerOnCreate: registryBefore === null })
+        : null,
       project_before: projectBefore,
-      project_written: null,
-      registry_dir_created: registryDirCreated,
-      project_dir_created: projectDirCreated,
+      project_written: projectNeedsLabel ? serializeProjectConfig({
+        managed: [...projectConfig.managed, label],
+        linked: projectConfig.linked,
+        hadManagedKey: true,
+        hadLinkedKey: projectConfig.hadLinkedKey || !projectExists,
+      }, !projectExists) : null,
+      registry_dir_created: !existsSync(dirname(registryPath)),
+      project_dir_created: projectFile !== null && !existsSync(dirname(projectFile)),
       status: "in-progress",
     };
+    // Record the complete plan before the first mkdir or rename. Missing
+    // entries and unchanged config bytes are valid at every interruption.
+    if (needsTemplate) {
+      try {
+        journal.created_entries = await templateManifest(templateRoot);
+      } catch (error) {
+        throw new WikiError("CONFLICT", `init failed while copying the template: ${String(error)}`, { cause: error });
+      }
+    }
     await writeJsonAtomic(journalPath, journal);
-
-    let registryWritten: string | null = null;
-    let projectWritten: string | null = null;
     let stage: InitStep = "vault";
     try {
       if (needsTemplate) {
-        if (classification.kind === "missing") {
-          await mkdir(canonicalTarget, { recursive: true });
-          journal.created_root = true;
-        }
-        // Keep journal updated with the creation marker before copying, so a
-        // process exit mid-copy leaves an ownership record.
-        await writeJsonAtomic(journalPath, journal);
-        journal.created_entries = await copyTemplateTracked(templateRoot, canonicalTarget);
-        await writeJsonAtomic(journalPath, journal);
+        if (journal.created_root) await mkdir(canonicalTarget, { recursive: true });
+        await copyTemplate(templateRoot, journal);
         await request.testHooks?.afterStep?.("vault");
         await assertVaultComplete(canonicalTarget);
       }
       stage = "registry";
-      const nextRegistry: GlobalConfig = structuredClone(registryConfig);
-      if (registryNeedsLabel) {
-        nextRegistry.vaults[label] = { path: canonicalTarget, rawPath: canonicalTarget };
-      }
-      const newText = registryNeedsLabel
-        ? serializeGlobalConfig(nextRegistry, { includeServerOnCreate: registryBefore === null })
-        : (registryBefore as string);
-      if (registryNeedsLabel) {
-        await writeTextAtomic(registryPath, newText);
-        registryWritten = newText;
-        journal.registry_written = newText;
-        await writeJsonAtomic(journalPath, journal);
+      if (journal.registry_written !== null) {
+        await replaceConfig(registryPath, registryBefore, journal.registry_written);
       }
       await request.testHooks?.afterStep?.("registry");
       stage = "project";
-      if (projectFile && projectNeedsLabel) {
-        const nextProject: ProjectConfig = {
-          managed: [...projectConfig.managed, label],
-          linked: [...projectConfig.linked],
-          hadManagedKey: true,
-          hadLinkedKey: projectConfig.hadLinkedKey || !projectExists,
-        };
-        const newProjectText = serializeProjectConfig(nextProject, !projectExists);
-        await writeTextAtomic(projectFile, newProjectText);
-        projectWritten = newProjectText;
-        journal.project_written = newProjectText;
-        await writeJsonAtomic(journalPath, journal);
+      if (projectFile && journal.project_written !== null) {
+        await replaceConfig(projectFile, projectBefore, journal.project_written);
       }
       await request.testHooks?.afterStep?.("project");
       stage = "verify";
@@ -742,12 +650,6 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
       deps.registryStore?.adopt(verifyRegistry.snapshot);
       await rm(journalPath, { force: true });
 
-      const notices: string[] = [];
-      if (!projectFile) {
-        notices.push(
-          "project configuration was not updated: MCP init has no project context (no project directory was guessed or taken from the server cwd)",
-        );
-      }
       return {
         vault_label: label,
         vault_root: canonicalTarget,
@@ -766,98 +668,27 @@ export async function runInit(request: InitRequest, deps: InitDeps = {}): Promis
         notices,
       };
     } catch (error) {
-      // Roll back what this attempt wrote, only when the bytes still match.
       journal.status = "failed";
-      const problems: string[] = [];
+      await writeJsonAtomic(journalPath, journal).catch(() => undefined);
       try {
-        await writeJsonAtomic(journalPath, journal);
-      } catch {
-        // journal already on disk; recovery still sees the prior state
-      }
-      const projectCurrent = projectFile ? await readTextIfExists(projectFile) : null;
-      const registryCurrent = await readTextIfExists(registryPath);
-      const canRestoreRegistry = registryWritten === null || registryCurrent === registryWritten || registryCurrent === registryBefore;
-      const canRestoreProject = projectWritten === null || projectCurrent === projectWritten || projectCurrent === projectBefore;
-      if (projectFile && projectWritten !== null && canRestoreProject) {
-        try {
-          if (projectBefore === null) await rm(projectFile, { force: true });
-          else await writeTextAtomic(projectFile, projectBefore);
-        } catch (rollbackError) {
-          problems.push(`project rollback: ${String(rollbackError)}`);
-        }
-      } else if (projectWritten !== null) {
-        problems.push(`${projectFile} changed after init wrote it`);
-      }
-      if (registryWritten !== null && canRestoreRegistry) {
-        try {
-          if (registryBefore === null) await rm(registryPath, { force: true });
-          else await writeTextAtomic(registryPath, registryBefore);
-        } catch (rollbackError) {
-          problems.push(`registry rollback: ${String(rollbackError)}`);
-        }
-      } else if (registryWritten !== null) {
-        problems.push(`${registryPath} changed after init wrote it`);
-      }
-      if (needsTemplate && problems.length === 0) {
-        try {
-          await rollbackCreated(canonicalTarget, journal);
-        } catch (rollbackError) {
-          problems.push(`vault rollback: ${String(rollbackError)}`);
-        }
-      }
-      if (problems.length === 0) {
-        if (registryDirCreated) await rmdir(dirname(registryPath)).catch(() => undefined);
-        if (projectFile && projectDirCreated) await rmdir(dirname(projectFile)).catch(() => undefined);
-        await rm(journalPath, { force: true }).catch(() => undefined);
-        throw new WikiError(
-          "CONFLICT",
-          `init failed while ${stage === "vault" ? "copying the template" : stage === "registry" ? "writing the registry" : stage === "project" ? "writing the project config" : "verifying"}; all changes from this attempt were rolled back`,
-          { cause: error, details: `safe to retry: ${error instanceof Error ? error.message : String(error)}` },
-        );
-      }
-      throw new WikiError(
-        "CONFLICT",
-        `init failed and could not be fully rolled back`,
-        {
+        await rollback(journal);
+      } catch (rollbackError) {
+        throw new WikiError("CONFLICT", "init failed and could not be fully rolled back", {
           cause: error,
-          details: [
-            `problem: ${error instanceof Error ? error.message : String(error)}`,
-            ...problems,
-            `journal kept at ${journalPath}; re-run the same init after resolving the reported paths`,
-          ].join("\n"),
-        },
-      );
+          details: `${String(error)}; ${String(rollbackError)}; journal kept at ${journalPath}; retry after resolving it`,
+        });
+      }
+      const action = {
+        vault: "copying the template",
+        registry: "writing the registry",
+        project: "writing the project config",
+        verify: "verifying",
+      }[stage];
+      throw new WikiError("CONFLICT", `init failed while ${action}; all changes from this attempt were rolled back`, {
+        cause: error, details: `safe to retry: ${String(error)}`,
+      });
     }
   }, { stateDir: runtimeStateDir(home) });
-}
-
-async function rollbackCreated(target: string, journal: InitJournal): Promise<void> {
-  const foreign = await assertCreatedTreeOwned(journal);
-  if (foreign.length > 0) throw new Error(foreign.join("; "));
-  const created = [...journal.created_entries].sort((a, b) => {
-    if (a.type !== b.type) return a.type === "file" ? -1 : 1;
-    return b.path.length - a.path.length;
-  });
-  for (const entry of created) {
-    const full = join(target, entry.path);
-    try {
-      const info = await lstat(full);
-      if (entry.type === "file") {
-        if (!info.isFile() || sha256Text(await readFile(full)) !== entry.sha256) {
-          throw new Error(`${full} changed after creation`);
-        }
-        await rm(full, { force: true });
-      } else {
-        if (!info.isDirectory()) throw new Error(`${full} changed after creation`);
-        await rmdir(full);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
-  if (journal.created_root) {
-    await rmdir(target);
-  }
 }
 
 export function renderInitResult(result: InitResult): { level: "info" | "warning"; lines: string[] } {

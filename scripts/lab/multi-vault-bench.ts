@@ -279,7 +279,7 @@ async function buildVaults(): Promise<LibraryRef[]> {
   let counter = 0;
   for (const vault of plan) {
     const root = join(LAB_ROOT, vault.id);
-    await runInit({ vault_label: vault.id, vault_path: root, source: "cli" }, { home: LAB_ROOT });
+    await runInit({ vault_label: vault.id, vault_path: root }, { home: LAB_ROOT });
     for (const [title, blurb] of vault.notes) {
       counter += 1;
       const id = benchId(counter);

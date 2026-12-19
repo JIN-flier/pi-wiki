@@ -38,7 +38,6 @@ async function handle(core: WikiCore, args: string, ctx: ExtensionCommandContext
       vault_label: parsed.vault_label,
       vault_path: parsed.vault_path,
       project: { root: projectContextFrom(ctx).root },
-      source: "pi",
     });
     const report = renderInitResult(result);
     notify(ctx, report.lines.join("\n"), report.level);

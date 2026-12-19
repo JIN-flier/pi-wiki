@@ -133,6 +133,24 @@ test("commit refuses a symlinked transaction directory before publishing files",
   assert.equal(existsSync(join(w.root, w.target)), false);
 });
 
+test("init rejects a linked .wiki directory and a project config link inside the project", async t => {
+  const w = await world(t);
+  await rm(join(w.root, ".wiki"), { recursive: true });
+  await writeFile(join(w.outside, "config.yaml"), "{}");
+  await symlink(w.outside, join(w.root, ".wiki"));
+  await assert.rejects(w.core.init({ vault_label: "v", vault_path: w.root }), { code: "CONFLICT" });
+  await assert.rejects(w.core.index({ vault_label: "v" }), { code: "UNAVAILABLE" });
+
+  const dir = join(w.project, "config");
+  await mkdir(dir);
+  await rm(join(w.project, ".pi"), { recursive: true });
+  await symlink(dir, join(w.project, ".pi"));
+  await assert.rejects(w.core.init({
+    vault_label: "other", vault_path: "knowledge", project: { root: w.project },
+  }), /symbolic link/);
+  assert.equal(existsSync(join(dir, "pi-wiki.json")), false);
+});
+
 test("config file paths through symlinks are refused without touching the target", async (t) => {
   const home = await makeHome(t);
   const base = await tempDir(t, "pi-wiki-symlink-config-");
@@ -148,7 +166,7 @@ test("config file paths through symlinks are refused without touching the target
   const core = createWikiCore({ home });
   t.after(() => core.close());
   await assert.rejects(
-    core.init({ vault_label: "v", vault_path: "knowledge", project: { root: project }, source: "pi" }),
+    core.init({ vault_label: "v", vault_path: "knowledge", project: { root: project } }),
     /configuration path escapes|symbolic link/,
   );
   assert.equal(await readFile(join(outsideDir, "pi-wiki.json"), "utf8"), '{"keep": true}\n');
@@ -164,7 +182,7 @@ test("config file paths through symlinks are refused without touching the target
   const project2 = join(base, "project2");
   await mkdir(project2, { recursive: true });
   await assert.rejects(
-    core2.init({ vault_label: "v", vault_path: "knowledge", project: { root: project2 }, source: "pi" }),
+    core2.init({ vault_label: "v", vault_path: "knowledge", project: { root: project2 } }),
     /configuration path escapes|symbolic link/,
   );
   assert.equal(existsSync(join(outsidePi, "pi-wiki.yaml")), false);

@@ -21,7 +21,7 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
   const scratch = await mkdtemp(join(tmpdir(), "pi-wiki-init-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const target = join(scratch, "my-knowledge-base");
-  const created = await runInit({ vault_label: "fresh", vault_path: target, source: "cli" }, { home: scratch });
+  const created = await runInit({ vault_label: "fresh", vault_path: target }, { home: scratch });
   assert.equal(created.vault_status, "created");
   assert.deepEqual((await readdir(target)).sort(), [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
 
@@ -73,7 +73,7 @@ test("init refuses a non-empty directory and the template itself", async (t) => 
 
   const home = await mkdtemp(join(tmpdir(), "pi-wiki-home-"));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const init = (vault_path: string) => runInit({ vault_label: "fresh", vault_path, source: "cli" }, { home });
+  const init = (vault_path: string) => runInit({ vault_label: "fresh", vault_path }, { home });
   await assert.rejects(init(scratch), /not empty.*keep\.txt/);
   assert.deepEqual(await readdir(scratch), ["keep.txt"]);
   await assert.rejects(init(TEMPLATE_ROOT), /shipped template/);

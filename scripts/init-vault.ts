@@ -27,7 +27,6 @@ if (import.meta.main) {
         vault_label: parsed.vault_label,
         vault_path: parsed.vault_path,
         project: { root: resolve(parsed.project ?? process.cwd()) },
-        source: "cli",
       });
       const report = renderInitResult(result);
       for (const line of report.lines) console.log(line);
