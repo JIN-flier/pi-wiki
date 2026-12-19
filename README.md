@@ -91,8 +91,9 @@ for how Core handles edits while running.
 Each vault's [`.wiki/config.yaml`](template/.wiki/config.yaml) controls
 retrieval, rank fusion, ingest limits, schema and storage. Omitted settings
 use [the defaults](core/bootstrap/config.ts). Keep `vault.root` at `.` and
-the content directories at `inbox`, `sources`, `wiki` and `maps`. You can move
-`paths.staging`, `paths.transactions` and `index.db` within the vault.
+the content directories at `inbox`, `sources`, `wiki` and `maps`. The index stays
+at `.wiki/index.db`. Other values for `index.database` are rejected. You can
+move `paths.staging` and `paths.transactions` within the vault.
 
 Malformed settings or an unsupported schema version block writes. A query
 across vaults reports and skips the affected vault so the others can answer.

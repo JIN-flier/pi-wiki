@@ -1,6 +1,5 @@
 # Vault layout, stored data and rebuild rules.
-# The root and content directories are fixed. Staging, transactions and the
-# index database may be relocated using paths relative to this vault.
+# Only staging and transactions may be relocated within the vault.
 vault:
   root: .
 
@@ -17,7 +16,7 @@ index:
   database: .wiki/index.db
 
 retrieval:
-  # Retrievers are a registry: add an entry, keep the QueryService unchanged.
+  # Unknown retrievers must stay disabled until an adapter is installed.
   retrievers:
     bm25:
       enabled: true

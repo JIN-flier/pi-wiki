@@ -30,7 +30,7 @@ const configSchema = Type.Object({
   }, section),
   index: Type.Object({
     provider: fixed("qmd"),
-    database: Type.String({ default: ".wiki/index.db" }),
+    database: fixed(".wiki/index.db"),
   }, section),
   retrieval: Type.Object({
     retrievers: Type.Object({
@@ -110,11 +110,10 @@ function validateConfig(parsed: unknown, file: string): WikiConfig {
   if (version !== SCHEMA_VERSION) {
     throw new ConfigError("SCHEMA_INCOMPATIBLE", file, `schema version ${version}, this build reads ${SCHEMA_VERSION}`);
   }
-  const reserved = [...VAULT_MARKERS, ".wiki/manifest.json", ".wiki/ingest-ledger.json"];
+  const reserved = [...VAULT_MARKERS, config.index.database, ".wiki/manifest.json", ".wiki/ingest-ledger.json"];
   for (const [field, path] of Object.entries({
     "paths.staging": config.paths.staging,
     "paths.transactions": config.paths.transactions,
-    "index.database": config.index.database,
   })) {
     if (!isSafeRelativePath(path)) {
       throw new ConfigError("CONFIG_INVALID", file, `${field} must be a vault-relative path`);

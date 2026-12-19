@@ -41,6 +41,7 @@ test("invalid configuration stops writes before creating the index", async (t) =
     ["paths: { transactions: sources/history }", /paths.transactions/],
     ["paths: { transactions: .wiki/staging/history }", /paths.transactions/],
     ["index: { database: .wiki/config.yaml }", /index.database/],
+    ["index: { database: .wiki/search.db }", /index.database.*fixed/],
     ...["inbox", "sources", "wiki", "maps"].map((key): [string, RegExp] =>
       [`paths: { ${key}: elsewhere }`, new RegExp(`paths\\.${key}`)]),
   ];
@@ -55,11 +56,10 @@ test("invalid configuration stops writes before creating the index", async (t) =
   }
 });
 
-test("partial configs can relocate staging, transactions and the index", async (t) => {
+test("partial configs can relocate staging and transactions with the fixed index", async (t) => {
   const root = await scratch(t);
   await writeFile(join(root, ".wiki/config.yaml"), [
     "paths: { staging: .wiki/drafts, transactions: .wiki/history }",
-    "index: { database: .wiki/search.db }",
     "retrieval: { retrievers: { wiki: { top_k: 3 }, experimental: { enabled: false } } }",
   ].join("\n"));
   await mkdir(join(root, "inbox"));
@@ -71,7 +71,7 @@ test("partial configs can relocate staging, transactions and the index", async (
   assert.ok(existsSync(join(root, ".wiki/drafts", `ingest-${run.run_id}`, "state.json")));
   assert.equal(services.journal.backupDir(run.run_id), join(root, ".wiki/history", run.run_id, "backups"));
   await services.indexService.rebuild();
-  assert.ok(existsSync(join(root, ".wiki/search.db")));
+  assert.ok(existsSync(join(root, ".wiki/index.db")));
   assert.equal(services.config.retrieval.retrievers.experimental?.enabled, false);
   assert.equal(services.config.retrieval.retrievers.wiki?.top_k, 3);
   assert.equal(services.config.retrieval.retrievers.bm25?.top_k, 20);
