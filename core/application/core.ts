@@ -32,6 +32,7 @@ import {
   readProjectConfigDisk,
   validateProjectReferences,
   type ProjectScope,
+  type ProjectAccessKind,
 } from "../bootstrap/project-config.ts";
 import { RegistryStore, type RegistrySnapshot } from "../bootstrap/registry.ts";
 import {
@@ -478,8 +479,8 @@ class Core implements WikiCore {
       throw new WikiError("INVALID_INPUT", "scope must be staged or vault");
     }
     if (input.scope === "vault") {
-      return this.withRead(input.vault_label, input.project, async (entry) =>
-        entry.container.lintService.lint({ scope: "vault" }),
+      return this.withRead(input.vault_label, input.project, async (entry, _notices, linked) =>
+        entry.container.lintService.lint({ scope: "vault", publishedOnly: linked }),
       );
     }
     if (!input.run_id) {
@@ -616,38 +617,48 @@ class Core implements WikiCore {
     }
   }
 
+  private async withVaultLocks<T>(
+    labels: string[],
+    scope: ProjectScope | null,
+    access: ProjectAccessKind,
+    fn: (snapshot: RegistrySnapshot, current: ProjectScope | null, notices: string[]) => Promise<T>,
+  ): Promise<T> {
+    const { snapshot } = await this.refreshRegistry();
+    const roots = labels.map(label => {
+      if (scope) assertLabelAccess(scope, label, access);
+      if (!Object.hasOwn(snapshot.canonical, label)) {
+        throw new WikiError("UNKNOWN_LIBRARY",
+          `unknown vault label "${label}"; known labels: ${Object.keys(snapshot.canonical).join(", ") || "(none)"}`);
+      }
+      return snapshot.canonical[label]!;
+    });
+    return withLocks(roots, async () => {
+      const refreshed = await this.refreshRegistry();
+      const current = scope ? await this.projectScope(scope) : null;
+      for (const label of labels) {
+        if (refreshed.snapshot.canonical[label] !== snapshot.canonical[label]) {
+          throw new WikiError("CONFLICT", `vault label "${label}" was remapped while waiting for its lock; retry`);
+        }
+        if (current) assertLabelAccess(current, label, access);
+      }
+      return fn(refreshed.snapshot, current, [...refreshed.notices, ...this.portNotices(refreshed.snapshot)]);
+    }, { stateDir: this.stateDir });
+  }
+
   private async withRead<T>(
     label: string,
     project: ProjectContext | undefined,
-    fn: (entry: ReadEntry, notices: string[]) => Promise<T>,
+    fn: (entry: ReadEntry, notices: string[], linked: boolean) => Promise<T>,
   ): Promise<T> {
     const scope = project ? await this.projectScope(project) : null;
-    const registry = await this.refreshRegistry();
-    if (!registry.snapshot.config.vaults[label]) {
-      throw new WikiError(
-        "UNKNOWN_LIBRARY",
-        `unknown vault label "${label}"; known labels: ${Object.keys(registry.snapshot.config.vaults).join(", ") || "(none)"}`,
-      );
-    }
-    if (scope) assertLabelAccess(scope, label, "read");
-    const root = registry.snapshot.canonical[label]!;
-    return withLocks([root], async () => {
-      const refreshed = await this.refreshRegistry();
-      if (refreshed.snapshot.canonical[label] !== root) {
-        throw new WikiError("CONFLICT", `vault label "${label}" was remapped while waiting for its lock; retry`);
-      }
-      if (project) {
-        const scopeAgain = await this.projectScope(project);
-        assertLabelAccess(scopeAgain, label, "read");
-      }
-      this.pruneCaches(refreshed.snapshot);
-      const entry = await this.acquireRead(label, root);
+    return this.withVaultLocks([label], scope, "read", async (snapshot, current, notices) => {
+      const entry = await this.acquireRead(label, snapshot.canonical[label]!);
       try {
-        return await fn(entry, [...refreshed.notices, ...this.portNotices(refreshed.snapshot)]);
+        return await fn(entry, notices, current?.config?.linked.includes(label) ?? false);
       } finally {
         this.release(entry);
       }
-    }, { stateDir: this.stateDir });
+    });
   }
 
   private async withMaintain<T>(
@@ -656,35 +667,14 @@ class Core implements WikiCore {
     fn: (entry: WriteEntry) => Promise<T>,
   ): Promise<T> {
     const scope = project ? await this.projectScope(project) : null;
-    const registry = await this.refreshRegistry();
-    if (!registry.snapshot.config.vaults[label]) {
-      throw new WikiError(
-        "UNKNOWN_LIBRARY",
-        `unknown vault label "${label}"; known labels: ${Object.keys(registry.snapshot.config.vaults).join(", ") || "(none)"}`,
-      );
-    }
-    if (scope) assertLabelAccess(scope, label, "maintain");
-    const root = registry.snapshot.canonical[label]!;
-    return withLocks([root], async () => {
-      const refreshed = await this.refreshRegistry();
-      if (refreshed.snapshot.canonical[label] !== root) {
-        throw new WikiError(
-          "CONFLICT",
-          `vault label "${label}" was remapped while waiting for its lock; refusing to write to the old path`,
-        );
-      }
-      if (project) {
-        const scopeAgain = await this.projectScope(project);
-        assertLabelAccess(scopeAgain, label, "maintain");
-      }
-      this.pruneCaches(refreshed.snapshot);
-      const entry = await this.acquireWrite(label, root);
+    return this.withVaultLocks([label], scope, "maintain", async snapshot => {
+      const entry = await this.acquireWrite(label, snapshot.canonical[label]!);
       try {
         return await fn(entry);
       } finally {
         this.release(entry);
       }
-    }, { stateDir: this.stateDir });
+    });
   }
 
   private async configHash(root: string): Promise<string> {

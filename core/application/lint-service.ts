@@ -15,6 +15,7 @@ import { validateFrontmatter } from "../adapters/validation/schema-validator.ts"
 import { sha256Document, sha256File } from "../adapters/validation/hash.ts";
 import { extractLinks } from "../adapters/validation/link-validator.ts";
 import { parseMarkdown } from "../adapters/validation/frontmatter.ts";
+import { publishedSnapshot } from "./read-published.ts";
 
 export type LintIssueCode =
   | "FRONTMATTER_PARSE"
@@ -63,6 +64,7 @@ export interface LintReport {
 
 export interface LintRequest {
   scope: "staged" | "vault";
+  publishedOnly?: boolean;
   runId?: string;
   target?: string[];
 }
@@ -88,11 +90,12 @@ export class LintService {
   }
 
   async lint(request: LintRequest): Promise<LintReport> {
-    return request.scope === "vault" ? this.lintVault() : this.lintStaged(request);
+    return request.scope === "vault" ? this.lintVault(request.publishedOnly) : this.lintStaged(request);
   }
 
-  private async lintVault(): Promise<LintReport> {
-    const snapshot = await this.vault.snapshot();
+  private async lintVault(publishedOnly = false): Promise<LintReport> {
+    const vault = await this.vault.snapshot();
+    const snapshot = publishedOnly ? publishedSnapshot(vault) : vault;
     const errors: LintIssue[] = [];
     const warnings: LintIssue[] = [];
     const { sourceIds, knowledgeIds, documentPaths, duplicates } = indexDocuments(snapshot.documents);
@@ -127,11 +130,14 @@ export class LintService {
     for (const entry of [...manifest.sources, ...manifest.knowledge]) {
       const doc = snapshot.documents.get(entry.path);
       if (!doc) {
+        if (publishedOnly) continue;
         errors.push(issue("MANIFEST_MISMATCH", entry.path, "manifest", `manifest entry ${entry.id} points at a missing file`, "Rebuild the manifest from Markdown"));
         continue;
       }
       if (doc.frontmatter.id !== entry.id) {
-        errors.push(issue("MANIFEST_MISMATCH", entry.path, "id", `manifest id ${entry.id} does not match file id ${String(doc.frontmatter.id)}`, "Rebuild the manifest from Markdown"));
+        const message = publishedOnly ? "manifest id does not match the published file"
+          : `manifest id ${entry.id} does not match file id ${String(doc.frontmatter.id)}`;
+        errors.push(issue("MANIFEST_MISMATCH", entry.path, "id", message, "Rebuild the manifest from Markdown"));
       }
       if (entry.kind === "source" && entry.sha256 && doc.frontmatter.sha256 !== entry.sha256) {
         warnings.push(issue("MANIFEST_MISMATCH", entry.path, "sha256", "manifest hash differs from the source frontmatter", "Rebuild the manifest from Markdown"));

@@ -99,7 +99,8 @@ for the implications of running without project identity.
    and vault configuration digest. A remap or changed config retires the old
    entry. Reference counts keep it alive until current users finish.
 
-`listLibraries` reports vault status. `search` and `read` use published content. Read containers
+`listLibraries` reports vault status. `search`, `read` and linked-vault lint use
+published content. Managed-vault lint also checks drafts. Read containers
 exclude ingest and recovery services and separate navigation pages from
 [retrieval](RETRIEVAL.md). Core skips caching missing or unusable indexes
 so later reads pick up a rebuild. QMD may update SQLite cache or journal

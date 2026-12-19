@@ -8,7 +8,7 @@
 import { constants } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { VAULT_SCAN_DIRS } from "../../domain/vault-layout.ts";
+import { isPublishedNavigation, VAULT_SCAN_DIRS } from "../../domain/vault-layout.ts";
 import { INDEX_DOC_PATH, VAULT_DIRS, MAP_LIST_PATH, documentKind, isSourceNotePath, isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
 import type { KnowledgeEntity, KnowledgeFrontmatter, KnowledgeType } from "../../domain/knowledge.ts";
 import { isKnowledgeType } from "../../domain/knowledge.ts";
@@ -75,9 +75,7 @@ export class MarkdownVault implements VaultRepository {
     if (kind !== "index" && !(kind === "map" && path.endsWith(".md"))) return null;
     const text = await this.readText(path);
     if (text === null) return null;
-    const { frontmatter, parseError } = parseMarkdown(text);
-    if (parseError || (frontmatter.status !== undefined && frontmatter.status !== "published")) return null;
-    return text;
+    return isPublishedNavigation(parseMarkdown(text)) ? text : null;
   }
 
   async exists(relPath: string): Promise<boolean> {

@@ -100,6 +100,68 @@ test("linked access allows read and published lint but refuses maintenance", asy
   );
 });
 
+test("drafts cannot change linked lint results but remain visible to managed lint", async (t) => {
+  const w = await world(t);
+  const request = { vault_label: "linked", scope: "vault" as const, project: { root: w.project } };
+  await writeProjectConfig(w.project, { linked: ["linked"], managed: [] });
+  const id = newKnowledgeId();
+  const path = knowledgePath("concept", id, "private note");
+  await seedVault(w.linked, [
+    { path: "maps/public.md", content: `[[${id}]] and [[maps/draft]]` },
+  ], { index: false });
+  const before = await w.core.lint(request);
+  assert.equal(before.checked, 2); // index.md and the public map
+  assert.deepEqual(before.errors.map((issue) => issue.code), ["LINK_NOT_FOUND", "LINK_NOT_FOUND"]);
+
+  await seedVault(w.linked, [
+    { path, content: `---\nid: ${id}\ntype: concept\nstatus: draft\n---\n` },
+    { path: "maps/draft.md", content: "---\nstatus: draft\n---\n[[Private Draft Link]]" },
+  ], { index: false });
+  await writeFile(join(w.linked, ".wiki", "manifest.json"), JSON.stringify({
+    schema_version: 1, updated_at: "", sources: [],
+    knowledge: [path, "wiki/removed.md"].map((file) => ({
+      schema_version: 1, kind: "knowledge", path: file, id: newKnowledgeId(),
+    })),
+  }));
+  assert.deepEqual(await w.core.lint(request), before);
+
+  await writeProjectConfig(w.project, { managed: ["linked"], linked: [] });
+  const managed = await w.core.lint(request);
+  assert.equal(managed.checked, 4);
+  const mismatches = managed.errors.filter((issue) => issue.code === "MANIFEST_MISMATCH");
+  assert.deepEqual(mismatches.map((issue) => issue.file), [path, "wiki/removed.md"]);
+  const broken = managed.errors.filter((issue) => issue.code === "LINK_NOT_FOUND");
+  assert.deepEqual(broken.map((issue) => issue.file), ["maps/draft.md"]);
+  assert.match(broken[0]!.message, /Private Draft Link/);
+});
+
+test("linked lint reports manifest problems without echoing private manifest data", async (t) => {
+  const w = await world(t);
+  await writeProjectConfig(w.project, { linked: ["linked"], managed: [] });
+  const request = { vault_label: "linked", scope: "vault" as const, project: { root: w.project } };
+  const id = newKnowledgeId();
+  const path = knowledgePath("concept", id, "public");
+  await seedVault(w.linked, [{
+    path, content: knowledgeMarkdown({ id, type: "concept", title: "Public", sourceRefs: [] }),
+  }], { index: false });
+  const file = join(w.linked, ".wiki", "manifest.json");
+  const staleId = newKnowledgeId();
+  await writeFile(file, JSON.stringify({
+    schema_version: 1, updated_at: "", sources: [],
+    knowledge: [{ schema_version: 1, kind: "knowledge", path, id: staleId }],
+  }));
+  const report = await w.core.lint(request);
+  assert.ok(report.errors.some((issue) => issue.code === "MANIFEST_MISMATCH" && issue.file === path));
+  assert.ok(!JSON.stringify(report).includes(staleId));
+
+  await writeFile(file, "private-note.md");
+  await assert.rejects(w.core.lint(request), (error: Error) => {
+    assert.doesNotMatch(error.message, /private-note/);
+    assert.match(error.message, /manifest/i);
+    return true;
+  });
+});
+
 test("an undeclared label is refused for local project calls", async (t) => {
   const w = await world(t);
   await writeProjectConfig(w.project, { managed: [], linked: [] });

@@ -47,7 +47,12 @@ export class ManifestJson implements ManifestRepository {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return { schema_version: SCHEMA_VERSION, updated_at: "", sources: [], knowledge: [] };
     }
-    const parsed: unknown = JSON.parse(text);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (cause) {
+      throw new Error(`Invalid manifest: ${this.file}`, { cause });
+    }
     if (!Value.Check(manifestSchema, parsed)) throw new Error(`Invalid manifest: ${this.file}`);
     return parsed;
   }
