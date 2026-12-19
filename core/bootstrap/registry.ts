@@ -60,7 +60,7 @@ export interface RegistrySnapshot {
 export type DiskRead =
   | { status: "missing" }
   | { status: "ok"; snapshot: RegistrySnapshot }
-  | { status: "invalid"; error: WikiError; textHash: string };
+  | { status: "invalid"; error: WikiError };
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
@@ -192,7 +192,6 @@ export async function readRegistryDisk(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
     return {
       status: "invalid",
-      textHash: "",
       error: new WikiError("INVALID_CONFIG", `${file}: cannot read: ${String(error)}`),
     };
   }
@@ -204,7 +203,7 @@ export async function readRegistryDisk(
     const wikiError = error instanceof WikiError
       ? error
       : new WikiError("INVALID_CONFIG", `${file}: ${String(error)}`);
-    return { status: "invalid", error: wikiError, textHash };
+    return { status: "invalid", error: wikiError };
   }
 }
 
@@ -219,9 +218,6 @@ export class RegistryStore {
   private readonly file: string;
   private readonly home: string;
   private current: RegistrySnapshot | null = null;
-  private rejectedHash: string | null = null;
-  private rejectedError: WikiError | null = null;
-  private notices: string[] = [];
 
   constructor(options: { file?: string; home?: string } = {}) {
     this.home = options.home ?? homeDirectory();
@@ -247,8 +243,6 @@ export class RegistryStore {
     }
     if (read.status === "invalid") throw read.error;
     this.current = read.snapshot;
-    this.rejectedHash = null;
-    this.rejectedError = null;
     return read.snapshot;
   }
 
@@ -263,8 +257,6 @@ export class RegistryStore {
       if (!this.current || this.current.textHash !== read.snapshot.textHash) {
         this.current = read.snapshot;
       }
-      this.rejectedHash = null;
-      this.rejectedError = null;
       return { snapshot: this.current };
     }
     if (read.status === "missing") {
@@ -278,33 +270,14 @@ export class RegistryStore {
     }
     if (this.current) {
       const warning = `INVALID_CONFIG: reload of ${this.file} rejected (${read.error.message}); keeping the last valid snapshot`;
-      if (this.rejectedHash !== read.textHash) {
-        this.rejectedHash = read.textHash;
-        this.rejectedError = read.error;
-      }
       return { snapshot: this.current, warning };
     }
     throw read.error;
   }
 
-  /** Last reload error, if any. */
-  lastError(): WikiError | null {
-    return this.rejectedError;
-  }
-
   /** Mark the snapshot as refreshed after a successful init write. */
   adopt(snapshot: RegistrySnapshot): void {
     this.current = snapshot;
-    this.rejectedHash = null;
-    this.rejectedError = null;
-  }
-
-  setNotices(notices: string[]): void {
-    this.notices = notices;
-  }
-
-  getNotices(): string[] {
-    return [...this.notices];
   }
 }
 

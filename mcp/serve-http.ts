@@ -7,9 +7,8 @@
  * Listens on 127.0.0.1:<server.port default 43127> at /mcp. The first start
  * requires a valid ~/.pi/pi-wiki.yaml; an empty `vaults: {}` registry is valid.
  */
-import { createWikiCore } from "../core/application/core.ts";
+import { startServerCore } from "../core/application/core.ts";
 import { describeWikiError } from "../core/domain/errors.ts";
-import { readRegistryDisk } from "../core/bootstrap/registry.ts";
 import { startHttpServer } from "./http.ts";
 
 async function main(): Promise<void> {
@@ -18,19 +17,15 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const disk = await readRegistryDisk();
-  if (disk.status === "missing") {
-    console.error("~/.pi/pi-wiki.yaml is missing; create a version: 1 registry (vaults may be empty) before starting the HTTP server");
+  let server;
+  try {
+    server = await startServerCore();
+  } catch (error) {
+    console.error(describeWikiError(error));
     process.exitCode = 1;
     return;
   }
-  if (disk.status === "invalid") {
-    console.error(describeWikiError(disk.error));
-    process.exitCode = 1;
-    return;
-  }
-  const port = disk.snapshot.config.server.port;
-  const core = createWikiCore({ activePort: port });
+  const { core, port } = server;
   let running;
   try {
     running = await startHttpServer({ core, port });

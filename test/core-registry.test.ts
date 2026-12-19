@@ -5,7 +5,7 @@ import { watch } from "node:fs";
 import { mkdir, readFile, symlink, utimes, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createWikiCore } from "../core/application/core.ts";
+import { createWikiCore, startServerCore } from "../core/application/core.ts";
 import { parseGlobalConfig, readRegistryDisk } from "../core/bootstrap/registry.ts";
 import { canonicalizePath } from "../core/bootstrap/paths.ts";
 import { knowledgePath, newKnowledgeId } from "../core/domain/identity.ts";
@@ -163,6 +163,19 @@ test("a missing global config is an error until init creates one; startup path r
   const result = await core.init({ vault_label: "first", vault_path: "knowledge", project: { root: project } });
   assert.equal(result.registry_status, "created");
   assert.deepEqual((await core.listLibraries()).libraries.map((item) => item.label), ["first"]);
+});
+
+test("the first request can fall back to the registry validated at server startup", async t => {
+  const home = await makeHome(t);
+  const root = await makeMinimalVault(t, home, "vault");
+  const file = await writeRegistry(home, { v: root }, 43210);
+  const { core, port } = await startServerCore(home);
+  t.after(() => core.close());
+  assert.equal(port, 43210);
+  await writeFile(file, "vaults: [");
+  const result = await core.listLibraries();
+  assert.deepEqual(result.libraries.map(v => v.label), ["v"]);
+  assert.match(result.notices.join(" "), /INVALID_CONFIG/);
 });
 
 test("a port change produces a restart notice instead of rebinding", async (t) => {

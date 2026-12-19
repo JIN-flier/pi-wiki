@@ -198,6 +198,12 @@ export function createWikiCore(options: CoreOptions = {}): WikiCore {
   return new Core(options);
 }
 
+export async function startServerCore(home = homeDirectory()): Promise<{ core: WikiCore; port: number }> {
+  const registry = new RegistryStore({ home });
+  const { port } = (await registry.loadInitial()).config.server;
+  return { core: new Core({ home, activePort: port }, registry), port };
+}
+
 class Core implements WikiCore {
   private readonly home: string;
   private readonly stateDir: string;
@@ -206,10 +212,10 @@ class Core implements WikiCore {
   private readonly cache = new Map<string, CacheEntry>();
   private closed = false;
 
-  constructor(options: CoreOptions) {
+  constructor(options: CoreOptions, registry?: RegistryStore) {
     this.home = options.home ?? homeDirectory();
     this.stateDir = runtimeStateDir(this.home);
-    this.registryStore = new RegistryStore({ home: this.home });
+    this.registryStore = registry ?? new RegistryStore({ home: this.home });
     this.activePort = options.activePort;
   }
 

@@ -394,74 +394,58 @@ test("startup rejects an occupied port", async (t) => {
   await first.stop();
 });
 
-test("shutdown stops accepting requests and waits for an in-flight operation", async (t) => {
-  const port = await freePort();
-  let releaseSearch!: () => void;
-  let completed = false;
-  const searchGate = new Promise<void>((resolveGate) => { releaseSearch = resolveGate; });
-  const fake = {
+async function pendingSearch(t: TestContext) {
+  let markEntered!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { markEntered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const events: string[] = [];
+  const core = {
     async search() {
-      await searchGate;
-      completed = true;
-      return {
-        query: "q", hits: [], context: { text: "done", used: [], missing: [], truncated: [] },
-        reports: [], issues: [], labels: ["v"], notices: [], ambiguities: [],
-      };
-    },
-    async listLibraries() {
-      return { libraries: [], scope: "global", issues: [], notices: [] };
-    },
-    close() {},
-  } as unknown as WikiCore;
-  const running = await startHttpServer({ core: fake, port });
-  const client = connectClient(running.url, { modern: true });
-  t.after(() => client.close());
-  await client.connect();
-  const call = client.client.callTool("wiki_read_search", { vault_label: "v", query: "q" }).catch(() => undefined);
-  await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
-  let closed = false;
-  const closing = running.close().then(() => { closed = true; });
-  await new Promise((resolveDelay) => setTimeout(resolveDelay, 80));
-  assert.equal(closed, false, "close waits for the active request");
-  releaseSearch();
-  await Promise.all([call, closing]);
-  assert.equal(completed, true);
-  assert.equal(closed, true);
-});
-
-test("a client abort does not cancel work already handed to Core", async (t) => {
-  const port = await freePort();
-  let releaseSearch!: () => void;
-  let completed = false;
-  const gate = new Promise<void>((resolveGate) => { releaseSearch = resolveGate; });
-  const fake = {
-    async search() {
+      markEntered();
       await gate;
-      completed = true;
+      events.push("completed");
       return {
-        query: "q", hits: [], context: { text: "done", used: [], missing: [], truncated: [] },
-        reports: [], issues: [], labels: ["v"], notices: [], ambiguities: [],
+        question: "q", hits: [], context: { text: "done", used: [], missing: [], truncated: [] },
+        reports: [{ library: { id: "v", label: "v", root: "/v", origin: "registered" }, status: "ok", hits: 0 }],
+        issues: [], labels: ["v"], notices: [], ambiguities: [],
       };
     },
-    async listLibraries() {
-      return { libraries: [], scope: "global", issues: [], notices: [] };
-    },
-    close() {},
-  } as unknown as WikiCore;
-  const running = await startHttpServer({ core: fake, port });
-  t.after(() => running.close().catch(() => undefined));
+    close() { events.push("closed"); },
+  };
+  const running = await startHttpServer({ core: core as unknown as WikiCore, port: await freePort() });
   const client = connectClient(running.url, { modern: true });
-  t.after(() => client.close());
+  t.after(async () => {
+    release();
+    await client.close();
+    await running.close();
+  });
   await client.connect();
   const controller = new AbortController();
-  const call = client.client.callTool("wiki_read_search", { vault_label: "v", query: "q" }, { signal: controller.signal })
-    .catch(() => undefined);
-  await new Promise((resolveDelay) => setTimeout(resolveDelay, 80));
+  const call = client.client.callTool("wiki_read_search", { vault_label: "v", query: "q" }, { signal: controller.signal });
+  await Promise.race([entered, call.then(() => assert.fail("search never entered Core"))]);
+  return { running, controller, call, events, release };
+}
+
+test("shutdown stops accepting requests and waits for an in-flight operation", { timeout: 10000 }, async t => {
+  const { running, call, events, release } = await pendingSearch(t);
+  const closing = running.close();
+  assert.equal(running.server.listening, false);
+  assert.deepEqual(events, []);
+  release();
+  const [result] = await Promise.all([call, closing]);
+  assert.match(textOf(result), /No retrieval hits/);
+  assert.deepEqual(events, ["completed", "closed"]);
+});
+
+test("a client abort does not cancel work already handed to Core", { timeout: 10000 }, async t => {
+  const { running, controller, call, events, release } = await pendingSearch(t);
   controller.abort();
-  releaseSearch();
-  await call;
-  await new Promise((resolveDelay) => setTimeout(resolveDelay, 80));
-  assert.equal(completed, true, "Core work continues after the client disconnects");
+  await assert.rejects(call, /abort|cancel/i);
+  assert.deepEqual(events, []);
+  release();
+  await running.close();
+  assert.deepEqual(events, ["completed", "closed"]);
 });
 
 function startCli(home: string, ...args: string[]) {
