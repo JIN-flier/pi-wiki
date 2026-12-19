@@ -39,6 +39,6 @@
 
 ## 新增笔记与修改短名
 
-插件扫描 `wiki/` 与 `sources/` 下含 `id` 和有效 `type` 的 Markdown 文件。支持 `topic`、`concept`、`method`、`question`、`source`。文献目录只读取 `source` 条目。关系取自 `related`、`source_refs` 和正文中被 Obsidian 识别的链接。优先按 ID 匹配，再使用原生路径解析，同一对节点仅绘制一条线。共享标签不会生成关系。
+插件扫描 `wiki/` 与 `sources/` 下含 `id` 和有效 `type` 的 Markdown 文件。支持 `topic`、`concept`、`method`、`question`、`source`。文献目录只读取 `source` 条目。不按 `status` 筛选，草稿和归档笔记也会显示。重复 ID 的笔记保留为不同节点，通过该 ID 的关系无法解析，路径链接仍可解析。关系取自 `related`、`source_refs` 和正文中被 Obsidian 识别的链接。优先按 ID 匹配，再使用原生路径解析，同一对节点仅绘制一条线。共享标签不会生成关系。
 
 本目录的 `data.json` 中，`labels` 初始为空，文本透明度预设为 0%。恢复默认设置后透明度为 5%。可以按完整 ID 添加或改写，重载插件后生效。没有配置短名时，依次尝试中文别名、含大写字母的简短别名、原标题和文件名。短名只影响图中显示与搜索。
