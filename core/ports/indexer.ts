@@ -3,17 +3,7 @@
  * Markdown, never knowledge.
  */
 
-export interface IndexDocument {
-  id: string;
-  entityType: "knowledge" | "source";
-  path: string;
-  title: string;
-  tags: string[];
-  aliases: string[];
-  summary: string;
-  body: string;
-  updatedAt: string;
-}
+import type { IndexDocument } from "../domain/index-documents.ts";
 
 export interface IndexStatus {
   documents: number;

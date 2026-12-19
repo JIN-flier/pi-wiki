@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { IndexDocument } from "../../ports/indexer.ts";
+import type { IndexDocument } from "../../domain/index-documents.ts";
 import { DEFAULT_RETRIEVER_TOP_K, type RetrievalHit, type RetrievalOptions } from "../../domain/retrieval.ts";
 import type { Retriever } from "../../ports/retriever.ts";
 import type { VaultReader } from "../../ports/vault-repository.ts";

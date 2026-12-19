@@ -1,5 +1,4 @@
-import { indexDocuments } from "../../application/index-service.ts";
-import type { IndexDocument } from "../../ports/indexer.ts";
+import { indexDocuments, type IndexDocument } from "../../domain/index-documents.ts";
 import type { VaultReader } from "../../ports/vault-repository.ts";
 import { sha256Text } from "../validation/hash.ts";
 
