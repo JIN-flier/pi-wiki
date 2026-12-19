@@ -1,6 +1,6 @@
 {
   "name": "pi-wiki",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "LLM-Wiki: Markdown-first personal knowledge base for Pi (ingest, lint, hybrid retrieval)",
   "type": "module",
   "license": "MIT",
