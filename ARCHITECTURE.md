@@ -1,7 +1,9 @@
-# Architecture
+# pi-wiki architecture
 
-This document is for contributors and operators. If you only want to use
-pi-wiki, read [README.md](README.md) first.
+Markdown is the source of truth. Core can reconstruct the JSON manifest and
+SQLite search index from published files. For a first vault, start with the
+[Pi walkthrough](README.md#Usages) or
+[MCP setup](mcp/README.md).
 
 ## Shape of the system
 
@@ -14,25 +16,20 @@ manifest/journal/ledger, QMD SQLite index and the BM25/Wiki/vector retrievers
 live behind ports as adapters. Markdown stays the only source of truth: the
 manifest and the index are derived and rebuildable.
 
-## Repository layout
+## Recover an interrupted operation
 
-```text
-index.ts, commands/, tools/      Pi adapter (host types stay here)
-mcp/serve-http.ts, mcp/http.ts   background Streamable HTTP MCP adapter
-mcp/mcp-server.ts, mcp/tools/    MCP tool/resource adapter over Core
-scripts/                         local maintenance CLIs and lab probes
-core/application/core.ts         public Core business interface
-core/application/                init transaction, ingest, lint, index, query, context
-core/bootstrap/                  global registry, project config, locks, paths, containers
-core/domain/                     ids, paths, entities, errors, retrieval contracts
-core/ports/                      vault, workspace, manifest, journal, retriever, fusion, indexer
-core/adapters/                   Markdown vault, staging, JSON manifest/journal/ledger,
-                                 QMD SQLite index, BM25/Wiki/vector retrievers, RRF
-resources/schemas/               authoritative source and knowledge schemas
-skills/wiki/SKILL.md             client workflow: project labels, managed/linked, Pi/MCP names
-skills/wiki-ingest/SKILL.md      semantic ingest workflow
-template/                        vault skeleton copied by init
-```
+| What you see | What to do |
+| --- | --- |
+| Init stopped halfway | Retry with the same label and path. If Core reports outside edits, inspect the listed paths and journal before retrying. |
+| An ingest run is still open | Resume with its original `vault_label` and `run_id`, or abandon its unpublished staging. Requesting the next file skips claimed inputs. |
+| Commit failed lint | Fix the staged files and lint again. |
+| Commit response lost | Retry the same run. Core skips publication if the run already committed. |
+| `index_pending` | The Markdown is available. Recovery retries indexing. For stale search results, [rebuild the index](README.md#local-maintenance). |
+| `BUSY` | Retry when the other operation finishes. A timeout leaves the lock intact. |
+
+Search, published reads and vault lint never repair content, recover
+transactions or build an index. By default, preparing the next ingest runs
+recovery. Keep journals and backups if recovery reports an unresolved run.
 
 ## Entry call graph
 
@@ -61,142 +58,133 @@ CLI lint/rebuild  ──┘   prepareNext, allocateId, stageWrite, stageRead, st
                               └─ core/domain and core/ports
 ```
 
-Adapters receive only the `WikiCore` interface. They never import
-`create-services.ts`, `MarkdownVault`, manifest, ledger, journal or indexer, and
-never write config files.
+## Where to change the code
 
-## Configuration and snapshots
+The Pi extension, HTTP MCP server and CLIs depend only on
+[`WikiCore`](core/application/core.ts). Pi types stay in the Pi adapter.
+Core owns configuration writes, locks, caches and [business errors](core/domain/errors.ts).
+Entry points never import `create-services.ts` or storage adapters directly.
 
-`~/.pi/pi-wiki.yaml` is the only label-to-path registry. Its schema is strict:
-`version: 1`, optional `server.port` (default 43127, 1..65535), and a `vaults`
-mapping (empty allowed) of valid labels to `{ path }`. Paths support absolute,
-`~/` and relative-to-YAML; arbitrary env variables are not expanded. Real roots
-are canonicalized and duplicate/nested roots rejected.
+| Area | Responsibility |
+| --- | --- |
+| [`index.ts`](index.ts), [`commands/`](commands/), [`tools/`](tools/) | Register Pi commands and tools. Commands use TypeScript because prompt templates cannot call Core. |
+| [`mcp/`](mcp/) | `serve-http.ts` and `http.ts` manage HTTP. `mcp-server.ts` and `tools/` expose the resource and tools. |
+| [`scripts/`](scripts/) | Local maintenance commands and lab probes |
+| [`core/application/`](core/application/) | Initialization, ingest, lint, indexing, federated search and context building |
+| [`core/bootstrap/`](core/bootstrap/) | Registry, project and vault configuration, paths, locks and service containers |
+| [`core/domain/`](core/domain/), [`core/ports/`](core/ports/) | IDs, paths, entities, errors and interfaces for storage, indexing, retrieval and fusion |
+| [`core/adapters/`](core/adapters/) | `MarkdownVault`, `StagingWorkspace`, `ManifestJson`, `IngestLedgerJson`, `JsonTransactionJournal`, `QmdIndexer`, `QmdRetriever`, `WikiRetriever` and RRF |
+| [`resources/schemas/`](resources/schemas/) | Authoritative source and knowledge schemas |
+| [`skills/wiki/`](skills/wiki/), [`skills/wiki-ingest/`](skills/wiki-ingest/) | Client vault selection, Pi/MCP tool names, classification and staging |
+| [`template/`](template/) | Vault skeleton. The package root holds no knowledge base of its own. |
 
-`RegistryStore` hashes file bytes on every business operation before using the
-snapshot. A valid new file becomes a new immutable snapshot in one reference
-swap. An invalid reload leaves the last valid snapshot in place and returns a
-warning; startup fails when there is no valid file. Init reads disk directly
-under lock, so it cannot overwrite an invalid new file from an old snapshot.
+## Configuration and caches
 
-`<project>/.pi/pi-wiki.json` stores only ordered label arrays `managed-vaults`
-and `linked-vaults`; both may be empty. Strict JSON parsing rejects duplicate
-keys, unknown fields, wrong types, invalid labels, duplicate/cross-group labels
-and references missing from the registry. Local callers (Pi, scripts) pass the
-host's project root; Core resolves the project file and enforces managed/linked
-access. MCP callers have no project context and no project enforcement.
+Core resolves labels using the [global registry](README.md#global-registry-config).
+Pi and local scripts supply a project root so Core can enforce
+[project access](README.md#project-access-config). Each HTTP request gets a fresh
+MCP server backed by the same Core instance. See [MCP trust and transport](mcp/README.md#trust-and-project-access)
+for the implications of running without project identity.
 
-Vault config (`.wiki/config.yaml`) still owns layout, schema, index, retrieval
-and ingest parameters. Its bytes are hashed before opening a cached container;
-a change invalidates and closes the old container after its users finish. A
-registry remap invalidates cache entries for the old mapping. After waiting for
-a vault lock, Core re-reads the registry and project file and refuses a label
-whose target changed while waiting, so a write cannot land on the old path.
+1. `RegistryStore.refresh()` hashes the registry bytes before each operation,
+   catching edits even when file size and modification time stay unchanged.
+   A valid reload atomically replaces the immutable snapshot. A missing or
+   invalid file triggers a warning and retains the last valid snapshot.
+   Initial load requires a valid registry. Local init can create one.
+   Port changes trigger a restart notice.
+2. Core locks the canonical paths and rereads the registry and applicable
+   project file after waiting. If the label now points elsewhere, Core
+   refuses the operation.
+3. Core caches read containers and write services by label, canonical root
+   and vault configuration digest. A remap or changed config retires the old
+   entry. Reference counts keep it alive until current users finish.
 
-## Init transaction
+`listLibraries` reports vault status. `search` and `read` use published content. Read containers
+exclude ingest and recovery services and separate navigation pages from
+[retrieval](RETRIEVAL.md). Core skips caching missing or unusable indexes
+so later reads pick up a rebuild. QMD may update SQLite cache or journal
+files during search without changing vault content.
 
-`core/application/vault-init.ts` validates everything before writing: labels,
-paths, both configs, target classification, symlink targets, real-path
-conflicts (same label different path, different label same path, nesting),
-linked-to-managed promotion and non-empty targets. Template copying reuses the
-same derived-path exclusions as before.
+## Locks and concurrency
 
-A journal in `~/.pi/pi-wiki/init/` records created entries with content hashes
-and before/written config bytes. A failure at template/registry/project/verify
-rolls back only entries and bytes still owned by the attempt and reports safe
-retry; an unowned edit keeps the journal and reports the paths. A process exit
-leaves a journal the next init reconciles: completed operations just clean the
-journal; otherwise it rolls back if ownership is provable, then the retry
-proceeds. Locks cover the global file, project file and canonical target;
-multi-lock acquisition is sorted to avoid deadlock.
+[`withLocks`](core/bootstrap/lock.ts) serializes operations on the same vault,
+including queries, ingest steps, recovery and index maintenance. Different
+vaults can proceed in parallel. Locks last for one operation, never a whole
+agent session. Init locks the registry, applicable project file and target in
+sorted order to avoid deadlocks, including concurrent registrations.
 
-## Locks and caches
+A local mutex queues same-process callers. Across processes, Core creates
+a private directory with `owner.json` and atomically renames it into
+`~/.pi/pi-wiki/locks/`. Reclaiming a dead holder requires PID evidence
+(plus a process start token on Linux when available) and a matching lock
+token. Path checks prevent symlink escapes when writing content, indexes,
+staging, transactions, manifests, ledgers and configuration.
 
-`core/bootstrap/lock.ts` stores lock directories with `owner.json` in
-`~/.pi/pi-wiki/locks`. Creation stages a private directory with its owner file
-and atomically renames it into place, so no contender sees an ownerless lock.
-A timeout returns `BUSY` and never deletes a lock. A dead holder is detected by
-pid (plus Linux process start token) and reclaimed only when the token still
-matches. Same-process callers queue on a local mutex held for the whole
-operation. Core locks the canonical vault root for each operation (queries and
-publishes share the same per-vault lock; different vaults stay parallel); init
-locks config files and target. Locks are not held across an agent session.
+## Initialization
 
-Caches hold read containers (nothing writable; missing/unusable index not
-cached so a rebuilt index is retried) and write services for managed operations,
-keyed by label, canonical root and config digest, with user refcounts so an old
-container closes after in-flight work finishes. Read-only operations never
-construct ingest/recovery services and never trigger repair, recovery or index
-rebuild.
+[`Core.init`](core/application/core.ts) calls [`runInit`](core/application/vault-init.ts)
+for Pi, MCP and the CLI. One transaction covers the vault and registry,
+plus the project file when supplied.
 
-Pi and MCP read published notes by ID or path. Path-only reads also support
-`index.md`, `maps/<name>.md`, and the `maps/` listing. The read container
-keeps navigation pages separate from the notes used for retrieval.
+1. **Validate before writing.** Read configuration directly from disk under
+   lock. Reject invalid files, symlinks in managed or configuration paths,
+   a label mapped to another path, two labels for one real path, nested
+   roots and attempts to promote a linked vault. Report blocking entries
+   for incomplete or occupied targets.
+2. **Create or reuse the vault.** Copy the template into a missing or empty
+   target, leaving existing `.git`, `.pi` and `.agent` entries untouched.
+   Include `.wiki/config.yaml` and an empty `.wiki/index.db`. Exclude the
+   manifest, ledger, staging and transactions. Reuse a complete valid vault
+   without copying.
+3. **Register and verify.** Add missing entries with atomic file writes,
+   preserving other labels and server settings. Skip unchanged files.
+   Reread the configurations and verify the label is usable before cleanup.
 
-## Ingest, publication and index
+A journal in `~/.pi/pi-wiki/init/` records created entries, hashes and config
+bytes before and after writes. If copying, registration or verification
+fails, Core rolls back only changes it can still attribute to this attempt.
+It reports completed and unfinished work and whether retry is safe. After a
+crash, the next init cleans up completed journals or rolls back incomplete
+attempts. Outside edits prevent automatic rollback and leave the journal
+for inspection.
 
-Ingest stages edits under one `run_id`. `prepareNext` returns
-`(vault_label, run_id)` and an open run owns its inbox file; another caller is
-offered the next unclaimed file instead of replacing the run. Every run-scoped
-call carries both identifiers; Core has no `activeRunId` and no newest-run
-fallback. Commit is idempotent: a committed run marker in the user runtime
-state makes a retried commit return success with nothing published; a committed
-run refuses staging. A transaction journal records file hashes and first
-backups; recovery rolls forward/back or retries `index_pending`. The inbox file
-is never moved or deleted.
+## Ingest and publication
 
-Search may let QMD update SQLite cache/journal files, but reads never create or
-rebuild the index. Remote embeddings require the host profile and explicit
-canonical vault path authorization in that profile; selecting a label never
-authorizes egress.
-
-## HTTP MCP transport
-
-`mcp/serve-http.ts` loads a valid global config at startup, binds `127.0.0.1`
-on `server.port`, and serves only `/mcp` with the Streamable HTTP handler. A
-fresh MCP server instance is built per request from the same Core instance;
-there is no session or remembered run. Host and Origin headers are validated,
-paths and body size are bounded, and request bodies/headers are not logged. A
-port in use fails startup. Shutdown stops accepting requests, waits for active
-requests (including a publish already handed to Core), then releases resources;
-client disconnects do not abort Core work. The installed SDK 2.5.0 serves both
-modern `2026-07-28` stateless JSON responses and legacy `2025-11-25` stateless
-SSE fallback; both were verified with a real `@earendil-works/pi-mcp` client.
-
-MCP does not authenticate projects or enforce managed/linked permissions. Any
-client reaching the endpoint can operate any registered label or call init
-within local init rules. Project clients apply their own managed/linked rules.
-
-## Skill and documentation
-
-`skills/wiki/SKILL.md` distinguishes standalone MCP calls with explicit labels
-from project clients that use `.pi/pi-wiki.json`. `skills/wiki-ingest/SKILL.md`
-guides classification and staging within a run. Non-Pi clients install these
-skills separately from the MCP connection.
+- **Claim.** `prepareNext` assigns one inbox file to a `(vault_label, run_id)` pair.
+  Every run operation requires both. Core never infers an active or latest run.
+  Source and knowledge IDs use UUIDv7 with `src-` and `kn-` prefixes.
+  Titles do not determine identity. Filenames combine a slug and ID suffix.
+- **Stage.** `allocateId` reserves knowledge IDs. `stageWrite`, `stageRead`
+  and `stageList` operate on candidates. Use targeted `lint` while editing.
+  A complete run requires exactly one source matching its assigned ID.
+  `abandon` discards unpublished staging.
+- **Publish.** `commit` reruns deterministic lint without a model or file
+  changes. Diagnostics include `code`, `file`, `field`, `message` and
+  `suggestion`. Any error blocks publication. On success Core writes the
+  files, copies the original without moving or deleting the inbox file,
+  updates the manifest and syncs the index. The `index` method also supports
+  a full rebuild. A commit marker in user runtime state prevents duplicate
+  publication and further staging.
+- **Recover.** The transaction journal records hashes and the first backup
+  of each replaced file. Recovery verifies stored originals against the
+  input hash before use, then completes or rolls back the transaction.
+  Unsafe restores preserve the journal and backups and report the run.
+  Set `ingest.keep_transactions: true` to retain completed records for audit.
 
 ## Verification
 
-Run `npm run typecheck` and `npm test` with Node 24. The suite covers global and
-project config validation, same-mtime reload detection, cross-process locks,
-init conflicts/rollback/crash recovery/concurrent CLIs, Core business errors,
-real HTTP clients and transport validation, ingest/recovery, retrieval,
-libraries and symlink path checks. Set `PI_WIKI_REAL_VAULT` to include the
+From the checkout with Node 24 and dependencies installed, run `npm run typecheck`
+and `npm test`. Set `PI_WIKI_REAL_VAULT` to a vault path to include the
 on-disk naming check.
 
-The tests use hand-written candidates and a simulated Pi API. They do not
-measure model extraction or answer quality.
+Tests cover strict config parsing and reloads, cross-process locks, concurrent
+CLI initialization, conflicts, rollback and crash recovery, Core errors,
+real HTTP clients, transport validation, ingest, retrieval, multi-vault
+access and symlink checks. Handwritten candidates and a simulated Pi API
+leave model extraction and answer quality unmeasured.
 
-## Deviations and open product decisions
+## Open policy decisions
 
-- `commands/*.ts` are TypeScript modules registered in `index.ts`; Pi prompt
-  templates cannot call Core.
-- Vault files live in `template/`, not at the package root; the package repo
-  keeps no knowledge of its own.
-- MCP has no project identity. `wiki_write_init` therefore creates the vault
-  and global registry entry but cannot know which project JSON to update; a
-  project directory parameter for MCP init is an operator decision, not
-  implemented, and no cwd/parent guessing is used.
-- The scope of directories MCP init may write to, local project trust rules,
-  and global visibility of `wiki://libraries` remain operator product decisions.
-  Current behavior is documented explicitly in `mcp/README.md` and tested as
-  "no project authentication" rather than project isolation.
+The scope of MCP init directories, local project trust, visibility of
+`wiki://libraries` and a possible project parameter for MCP init remain
+open. Tests cover the [current access model](mcp/README.md#trust-and-project-access).
