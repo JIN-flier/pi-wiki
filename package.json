@@ -29,8 +29,10 @@
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",
     "@tobilu/qmd": "2.9.0",
-    "typebox": "^1.4.9",
     "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "typebox": "*"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.9.1",
