@@ -6,12 +6,13 @@
  * snapshot is published in one reference swap. An invalid edit keeps the last
  * valid snapshot alive and reports why, so a typo cannot empty the registry.
  */
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseDocument, stringify as stringifyYaml } from "yaml";
 import { WikiError } from "../domain/errors.ts";
 import {
+  assertConfinedAbsoluteSync,
   canonicalizePath,
   globalConfigPath,
   homeDirectory,
@@ -235,11 +236,24 @@ export class RegistryStore {
     return this.current;
   }
 
-  /** Startup path: an existing, valid global file is required. */
+  /** Only server startup creates a registry. Refresh never recreates a deleted file. */
   async loadInitial(): Promise<RegistrySnapshot> {
-    const read = await readRegistryDisk(this.file, this.home);
+    let read = await readRegistryDisk(this.file, this.home);
     if (read.status === "missing") {
-      throw new WikiError("INVALID_CONFIG", `${this.file} is missing; create a version: 1 registry first`);
+      assertConfinedAbsoluteSync(this.home, this.file, "configuration path");
+      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
+      const temp = `${this.file}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(temp, serializeGlobalConfig(emptyGlobalConfig()), { flag: "wx", mode: 0o600 });
+        // Publish complete YAML atomically without replacing a concurrent writer's file.
+        await link(temp, this.file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      } finally {
+        await rm(temp, { force: true });
+      }
+      read = await readRegistryDisk(this.file, this.home);
+      if (read.status === "missing") fail(this.file, "registry disappeared during startup");
     }
     if (read.status === "invalid") throw read.error;
     this.current = read.snapshot;

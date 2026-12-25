@@ -84,7 +84,7 @@ interface InitJournal {
   global_config: string;
   project_config: string | null;
   created_root: boolean;
-  created_entries: Array<{ path: string; type: "file" | "dir"; sha256?: string }>;
+  created_entries: Array<{ path: string; source?: string; type: "file" | "dir"; sha256?: string }>;
   registry_before: string | null;
   /** Planned bytes, persisted before the rename. Null means no write. */
   registry_written: string | null;
@@ -153,7 +153,9 @@ async function templateManifest(root: string): Promise<InitJournal["created_entr
         result.push({ path: rel, type: "dir" });
         await walk(full, rel);
       } else if (entry.isFile()) {
-        result.push({ path: rel, type: "file", sha256: sha256Text(await readFile(full)) });
+        // npm rewrites .gitignore on install. Record the final name for rollback.
+        const target = rel === "gitignore.template" ? { path: ".gitignore", source: rel } : { path: rel };
+        result.push({ ...target, type: "file", sha256: sha256Text(await readFile(full)) });
       }
     }
   }
@@ -172,7 +174,7 @@ async function copyTemplate(templateRoot: string, journal: InitJournal): Promise
   for (const entry of journal.created_entries) {
     const to = join(scratch, entry.path);
     if (entry.type === "dir") await mkdir(to);
-    else await copyFile(join(templateRoot, entry.path), to);
+    else await copyFile(join(templateRoot, entry.source ?? entry.path), to);
   }
   for (const name of await readdir(scratch)) {
     const to = join(target, name);

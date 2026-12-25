@@ -2,10 +2,10 @@
 /**
  * Background Streamable HTTP MCP server.
  *
- *   node mcp/serve-http.ts
+ *   pi-wiki-mcp
  *
  * Listens on 127.0.0.1:<server.port default 43127> at /mcp. The first start
- * requires a valid ~/.pi/pi-wiki.yaml; an empty `vaults: {}` registry is valid.
+ * creates an empty ~/.pi/pi-wiki.yaml if the registry is missing.
  */
 import { startServerCore } from "../core/application/core.ts";
 import { describeWikiError } from "../core/domain/errors.ts";
@@ -13,7 +13,7 @@ import { startHttpServer } from "./http.ts";
 
 async function main(): Promise<void> {
   if (process.argv.length > 2) {
-    console.error(`unknown argument: ${process.argv[2]}. Usage: node mcp/serve-http.ts`);
+    console.error(`unknown argument: ${process.argv[2]}. Usage: pi-wiki-mcp`);
     process.exitCode = 1;
     return;
   }

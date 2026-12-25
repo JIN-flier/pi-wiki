@@ -1,4 +1,5 @@
 /** One configuration contract for writable vaults and read-only libraries. */
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Type, type Static } from "typebox";
@@ -63,7 +64,9 @@ export type WikiConfig = Static<typeof configSchema> & {
   retrieval: { retrievers: Record<string, RetrievalConfigEntry> };
 };
 export const PACKAGE_ROOT = resolve(import.meta.dirname, "..", "..");
-export const TEMPLATE_ROOT = join(PACKAGE_ROOT, "template");
+// The npm extension and compiled MCP share the packaged template under dist/.
+const template = join(PACKAGE_ROOT, "template");
+export const TEMPLATE_ROOT = existsSync(template) ? template : join(PACKAGE_ROOT, "dist", "template");
 
 export class ConfigError extends Error {
   readonly code: "CONFIG_UNREADABLE" | "CONFIG_INVALID" | "SCHEMA_INCOMPATIBLE";

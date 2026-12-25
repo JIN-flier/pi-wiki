@@ -153,7 +153,7 @@ test("an invalid reload keeps the last valid snapshot and reports it; init refus
   assert.equal(await readFile(registry, "utf8"), broken, "invalid disk file must not be replaced from the old snapshot");
 });
 
-test("a missing global config is an error until init creates one; startup path requires a valid file", async (t) => {
+test("non-server reads require a global config until init creates one", async (t) => {
   const home = await makeHome(t);
   const core = createWikiCore({ home });
   t.after(() => core.close());
@@ -163,6 +163,33 @@ test("a missing global config is an error until init creates one; startup path r
   const result = await core.init({ vault_label: "first", vault_path: "knowledge", project: { root: project } });
   assert.equal(result.registry_status, "created");
   assert.deepEqual((await core.listLibraries()).libraries.map((item) => item.label), ["first"]);
+});
+
+test("concurrent server starts create one empty registry and preserve subsequent edits", async t => {
+  const home = await makeHome(t);
+  const file = join(home, ".pi", "pi-wiki.yaml");
+  const servers = await Promise.all([startServerCore(home), startServerCore(home)]);
+  for (const { core, port } of servers) {
+    t.after(() => core.close());
+    assert.equal(port, 43127);
+    assert.deepEqual((await core.listLibraries()).libraries, []);
+  }
+  assert.equal(await readFile(file, "utf8"), "version: 1\nvaults: {}\n");
+
+  const custom = "# keep me\nversion: 1\nserver: { port: 42000 }\nvaults: {}\n";
+  await writeFile(file, custom);
+  const restarted = await startServerCore(home);
+  t.after(() => restarted.core.close());
+  assert.equal(restarted.port, 42000);
+  assert.equal(await readFile(file, "utf8"), custom);
+});
+
+test("server startup refuses to create the registry through a linked .pi directory", async t => {
+  const home = await makeHome(t);
+  const outside = await makeHome(t);
+  await symlink(outside, join(home, ".pi"));
+  await assert.rejects(startServerCore(home), /symbolic link/);
+  await assert.rejects(readFile(join(outside, "pi-wiki.yaml")), { code: "ENOENT" });
 });
 
 test("the first request can fall back to the registry validated at server startup", async t => {

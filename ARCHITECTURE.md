@@ -90,7 +90,8 @@ for the implications of running without project identity.
    catching edits even when file size and modification time stay unchanged.
    A valid reload atomically replaces the immutable snapshot. A missing or
    invalid file triggers a warning and retains the last valid snapshot.
-   Initial load requires a valid registry. Local init can create one.
+   MCP startup creates an empty registry only when the file is missing.
+   An existing invalid file blocks startup. Local init can also create a registry.
    Port changes trigger a restart notice.
 2. Core locks the canonical paths and rereads the registry and applicable
    project file after waiting. If the label now points elsewhere, Core

@@ -10,17 +10,26 @@ read and maintain every registered vault and initialize new ones.
 
 ## Connect and search
 
-1. Use **Node 24+** and run `npm ci` in the pi-wiki checkout. If Pi already
-   created [`~/.pi/pi-wiki.yaml`](../README.md#global-registry-config), keep it.
-   Otherwise create that file before starting the server.
+1. With **Node.js 24.2+**, install and start the server.
+
+   ```sh
+   npm install -g https://github.com/JIN-flier/pi-wiki/releases/latest/download/pi-wiki.tgz
+   pi-wiki-mcp
+   ```
+
+   To install a specific release, download its `pi-wiki.tgz` asset and run
+   `npm install -g ./pi-wiki.tgz`. From a checkout you can run `npm ci`
+   followed by `npm run serve:http`. Leave the server running. If
+   [`~/.pi/pi-wiki.yaml`](../README.md#global-registry-config) is missing,
+   startup creates it with the following contents. Existing files are kept
+   intact. Invalid configuration stops startup and reports an error.
 
    ```yaml
    version: 1
    vaults: {}
    ```
 
-2. Run `node mcp/serve-http.ts` without arguments and leave it running.
-   Add the endpoint to your client. If you configured a different
+2. Add the endpoint to your client. If you configured a different
    `server.port`, use it here and restart the server after any port change.
 
    ```json

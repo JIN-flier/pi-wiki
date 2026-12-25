@@ -1,0 +1,60 @@
+name: Test and release pi-wiki
+on:
+  push:
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check release tag against package.json
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [[ "$TAG" != "v$version" && "$TAG" != "$version" ]]; then
+            echo "::error::Release tag must match package.json version $version"
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Compile TypeScript and pack via prepack
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP"/flier-pi-wiki-*.tgz "$RUNNER_TEMP/pi-wiki.tgz"
+      - name: Install and test pi-wiki-mcp
+        run: bash scripts/smoke-package.sh "$RUNNER_TEMP/pi-wiki.tgz"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'release'
+        with:
+          name: pi-wiki
+          path: ${{ runner.temp }}/pi-wiki.tgz
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pi-wiki
+      - name: Attach the tested package to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" ./pi-wiki.tgz --repo "$GITHUB_REPOSITORY"

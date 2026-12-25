@@ -4,7 +4,26 @@ Turn documents into linked Markdown notes, then ask agent questions and follow
 the citations back to your sources. Each **vault** is a folder under your control.
 You can use it as a **pi agent extension** or a **local MCP server**.
 
-## Usages
+## Quick start
+
+Use Node.js 24.2 or newer. Choose the Pi extension or the standalone HTTP
+server. Both use the same vaults and [global registry](#global-registry-config).
+
+### MCP server
+
+```sh
+npm install -g https://github.com/JIN-flier/pi-wiki/releases/latest/download/pi-wiki.tgz
+pi-wiki-mcp
+```
+
+You can also download `pi-wiki.tgz` from a specific
+[GitHub Release](https://github.com/JIN-flier/pi-wiki/releases) and run
+`npm install -g ./pi-wiki.tgz`. Leave the server running and connect
+a trusted client to `http://127.0.0.1:43127/mcp`. The first launch creates
+`~/.pi/pi-wiki.yaml` with an empty vault list if the file is missing.
+See [MCP setup and access](mcp/README.md) to register a vault.
+
+### Pi extension
 
 1. Install the extension from your terminal.
 
@@ -21,8 +40,6 @@ You can use it as a **pi agent extension** or a **local MCP server**.
 4. Ask `/wiki-query "How does neural relational inference work?"`.
    Pi answers from published notes and sources, naming the vault for
    each citation.
-
-> If you are using other agents, try [MCP server](mcp/README.md)
 
 Browse source notes and copies of the originals in `sources/`, extracted
 knowledge in `wiki/`, and navigation pages in `index.md` and `maps/`.
@@ -121,7 +138,7 @@ for equivalent calls.
 
 ## Local maintenance
 
-Use Node 24 and run `npm ci` from the package checkout. Set `--project`
+Use Node 24.2+ and run `npm ci` from the package checkout. Set `--project`
 to the directory containing the project's `.pi/` folder. Omit it when
 the checkout itself is the project.
 
@@ -139,6 +156,33 @@ To install from a checkout, use `pi install ./`. The package declares
 `./index.ts` as its extension entry in `package.json`; no project-local
 `.pi/extensions/pi-wiki.ts` file is required. Alternatively, load the extension
 directly with `pi -e ./index.ts`.
+
+## Build and release
+
+Run `npm run serve:http` from a checkout for development. `npm run build`
+compiles the MCP entry and its imports into `dist/` and stages the schemas
+and vault template. Pi still loads `index.ts` through its extension loader.
+`npm pack` runs the build automatically via `prepack`.
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm pack
+bash scripts/smoke-package.sh "flier-pi-wiki-$(node -p 'require("./package.json").version').tgz"
+```
+
+The Linux smoke test uses Bash, curl, jq and an available port 43127. It
+installs the tarball into a temporary prefix and creates disposable vaults
+through both Pi and MCP.
+
+[GitHub Actions](.github/workflows/release.yml) runs these checks on pushes,
+pull requests and published releases. Set the release tag to the package
+version, optionally prefixed with `v`. After the checks pass, CI attaches
+the tested `pi-wiki.tgz` to the published GitHub Release, including
+prereleases. The quick-start URL points to the latest stable release.
+The package is marked private to prevent publication to the npm registry.
+No npm credentials are required.
 
 ## Acknowledgments
 

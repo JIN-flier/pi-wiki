@@ -366,21 +366,21 @@ test("Host, Origin, path and size validation reject bad requests", async (t) => 
   await server.stop();
 });
 
-test("startup rejects unknown arguments, missing and invalid configuration before listening", async (t) => {
+test("startup rejects unknown arguments and preserves invalid configuration", async (t) => {
   const home = await makeHome(t);
   const invalidFlag = startCli(home, "--unknown");
   assert.equal(invalidFlag.status, 1);
   assert.match(invalidFlag.stderr, /unknown argument: --unknown/);
 
-  const missing = startCli(home);
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /pi-wiki\.yaml is missing/);
+  const file = join(home, ".pi", "pi-wiki.yaml");
+  assert.equal(existsSync(file), false);
 
   await mkdir(join(home, ".pi"), { recursive: true });
   await writeFile(join(home, ".pi", "pi-wiki.yaml"), "version: 1\nvaults: [\n", "utf8");
   const invalid = startCli(home);
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /INVALID_CONFIG|invalid YAML/);
+  assert.equal(await readFile(file, "utf8"), "version: 1\nvaults: [\n");
 });
 
 test("startup rejects an occupied port", async (t) => {
