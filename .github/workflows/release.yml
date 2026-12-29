@@ -29,7 +29,15 @@ jobs:
           fi
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - name: Test with coverage
+        id: coverage
+        run: npm run test:coverage
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
       - name: Compile TypeScript and pack via prepack
         run: |
           npm pack --pack-destination "$RUNNER_TEMP"
