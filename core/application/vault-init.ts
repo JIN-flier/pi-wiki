@@ -356,7 +356,7 @@ function journalPathFromJournal(journal: InitJournal): string {
 }
 
 async function recoverPending(home: string, registryStore: RegistryStore | undefined): Promise<void> {
-  let files: string[] = [];
+  let files: string[];
   try {
     files = await readdir(journalDir(home));
   } catch (error) {

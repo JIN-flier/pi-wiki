@@ -50,7 +50,8 @@
     "init:vault": "node scripts/init-vault.ts",
     "lint:vault": "node scripts/lint-vault.ts",
     "rebuild:index": "node scripts/rebuild-index.ts",
-    "serve:http": "node mcp/serve-http.ts"
+    "serve:http": "node mcp/serve-http.ts",
+    "lint": "eslint . --max-warnings 0"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",
@@ -62,7 +63,11 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.9.1",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.12",
-    "typescript": "^5.9.3"
+    "eslint": "^10.14.0",
+    "globals": "^17.15.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.72.1"
   }
 }
