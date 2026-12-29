@@ -4,9 +4,8 @@ set -euo pipefail
 archive="$(realpath "${1:?usage: scripts/smoke-package.sh PACKAGE.tgz}")"
 scratch="$(mktemp -d)"
 cleanup() {
-  if [[ -n "${pid:-}" ]]; then
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" || true
+  if [[ "${HOME:-}" == "$scratch/home" ]]; then
+    pi-wiki-mcp stop || cat "$HOME/.pi/pi-wiki-mcp/server.log" >&2
   fi
   rm -rf "$scratch"
 }
@@ -39,14 +38,14 @@ assert.deepEqual(await readFile(join(project, "wiki/.gitignore")), await readFil
 JS
 
 cd "$HOME"
-pi-wiki-mcp 2>server.log &
-pid=$!
-url="http://127.0.0.1:43127/mcp"
-for _ in {1..100}; do
-  if grep -Fq "listening on $url" server.log || ! kill -0 "$pid"; then break; fi
-  sleep 0.1
-done
-grep -Fq "listening on $url" server.log || { cat server.log; exit 1; }
+port="$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => {
+  console.log(s.address().port);
+  s.close();
+})')"
+url="http://127.0.0.1:$port/mcp"
+pi-wiki-mcp start --port "$port"
+pi-wiki-mcp status | grep -F "$url"
+pi-wiki-mcp | grep -F "already running"
 diff -u <(printf 'version: 1\nvaults: {}\n') .pi/pi-wiki.yaml
 
 request() {
@@ -65,3 +64,10 @@ test -s knowledge/.wiki/index.db
 test -s knowledge/.gitignore
 test -s knowledge/.wiki/config.yaml
 test -d knowledge/wiki/concepts
+pi-wiki-mcp restart --port "$port"
+request '{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}' \
+  | jq -e 'any(.result.tools[]; .name == "wiki_read_search")'
+pi-wiki-mcp stop
+status=0
+pi-wiki-mcp status || status=$?
+test "$status" = 3

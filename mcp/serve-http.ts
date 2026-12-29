@@ -1,54 +1,62 @@
 #!/usr/bin/env node
-/**
- * Background Streamable HTTP MCP server.
- *
- *   pi-wiki-mcp
- *
- * Listens on 127.0.0.1:<server.port default 43127> at /mcp. The first start
- * creates an empty ~/.pi/pi-wiki.yaml if the registry is missing.
- */
-import { startServerCore } from "../core/application/core.ts";
+import pkg from "../package.json" with { type: "json" };
 import { describeWikiError } from "../core/domain/errors.ts";
-import { startHttpServer } from "./http.ts";
+import { manage, type Command } from "./daemon.ts";
 
-async function main(): Promise<void> {
-  if (process.argv.length > 2) {
-    console.error(`unknown argument: ${process.argv[2]}. Usage: pi-wiki-mcp`);
-    process.exitCode = 1;
-    return;
-  }
-  let server;
-  try {
-    server = await startServerCore();
-  } catch (error) {
-    console.error(describeWikiError(error));
-    process.exitCode = 1;
-    return;
-  }
-  const { core, port } = server;
-  let running;
-  try {
-    running = await startHttpServer({ core, port });
-  } catch (error) {
-    core.close();
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-    return;
-  }
-  console.error(`pi-wiki MCP listening on ${running.url}`);
+const usage = `Usage: pi-wiki-mcp [start [--port PORT] [--foreground]]
+       pi-wiki-mcp restart [--port PORT]
+       pi-wiki-mcp stop | status
+       pi-wiki-mcp --help | --version
 
-  let stopping = false;
-  const shutdown = (): void => {
-    if (stopping) return;
-    stopping = true;
-    void running.close().then(() => {
-      process.exitCode = 0;
-    });
-  };
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
+Start runs in the background by default. Use --foreground for Ctrl+C.
+The port defaults to server.port in ~/.pi/pi-wiki.yaml or 43127.`;
+
+function parse(args: string[]): Command {
+  const action = args.shift() ?? "start";
+  if (action !== "start" && action !== "stop" && action !== "status" && action !== "restart") {
+    throw new Error(`unknown argument: ${action}`);
+  }
+  let port: number | undefined;
+  let foreground = false;
+  while (args.length) {
+    const arg = args.shift()!;
+    if (arg === "--foreground" && action === "start" && !foreground) {
+      foreground = true;
+    } else if (arg === "--port" && (action === "start" || action === "restart") && port === undefined) {
+      const value = args.shift() ?? "";
+      port = Number(value);
+      if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
+        throw new Error("--port must be an integer between 1 and 65535");
+      }
+    } else {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+  }
+  return action === "stop" || action === "status" ? { action } : { action, port, foreground };
 }
 
-if (import.meta.main) {
-  await main();
+async function main(args: string[]) {
+  if (args.length === 1 && args[0] === "--help") return console.log(usage);
+  if (args.length === 1 && args[0] === "--version") return console.log(pkg.version);
+  let command: Command;
+  try {
+    command = parse(args);
+  } catch (error) {
+    console.error(describeWikiError(error) + "\n" + usage);
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const result = await manage(command, import.meta.filename);
+    if (process.send && process.env.PI_WIKI_MCP_CHILD) process.send(result);
+    else console.log(result.message);
+    process.exitCode = result.code;
+  } catch (error) {
+    const message = describeWikiError(error);
+    if (process.send && process.env.PI_WIKI_MCP_CHILD) process.send({ message, code: 1 });
+    console.error(message);
+    process.exitCode = 1;
+  }
 }
+
+if (import.meta.main) await main(process.argv.slice(2));

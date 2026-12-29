@@ -174,9 +174,10 @@ export function createWikiCore(options: CoreOptions = {}): WikiCore {
   return new Core(options);
 }
 
-export async function startServerCore(home = homeDirectory()): Promise<{ core: WikiCore; port: number }> {
+export async function startServerCore(home = homeDirectory(), overridePort?: number): Promise<{ core: WikiCore; port: number }> {
   const registry = new RegistryStore({ home });
-  const { port } = (await registry.loadInitial()).config.server;
+  const initial = await registry.loadInitial();
+  const port = overridePort ?? initial.config.server.port;
   return { core: new Core({ home, activePort: port }, registry), port };
 }
 
@@ -185,6 +186,7 @@ class Core implements WikiCore {
   private readonly stateDir: string;
   private readonly registryStore: RegistryStore;
   private readonly activePort: number | undefined;
+  private readonly initialConfiguredPort: number | undefined;
   private readonly cache = new Map<string, CacheEntry>();
 
   constructor(options: CoreOptions, registry?: RegistryStore) {
@@ -192,6 +194,7 @@ class Core implements WikiCore {
     this.stateDir = runtimeStateDir(this.home);
     this.registryStore = registry ?? new RegistryStore({ home: this.home });
     this.activePort = options.activePort;
+    this.initialConfiguredPort = registry?.snapshot().config.server.port;
   }
 
   async listLibraries(input: { project?: ProjectContext } = {}): Promise<LibraryListing> {
@@ -440,7 +443,7 @@ class Core implements WikiCore {
   private portNotices(snapshot: RegistrySnapshot): string[] {
     if (this.activePort === undefined) return [];
     const configured = snapshot.config.server.port;
-    if (configured !== this.activePort) {
+    if (configured !== this.activePort && configured !== this.initialConfiguredPort) {
       return [
         `server.port changed to ${configured}; the HTTP server is still listening on ${this.activePort}. Restart it to apply the new port.`,
       ];

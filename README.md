@@ -14,12 +14,17 @@ server. Both use the same vaults and [global registry](#global-registry-config).
 ```sh
 npm install -g https://github.com/JIN-flier/pi-wiki/releases/latest/download/pi-wiki.tgz
 pi-wiki-mcp
+pi-wiki-mcp status
 ```
 
 You can also download `pi-wiki.tgz` from a specific
 [GitHub Release](https://github.com/JIN-flier/pi-wiki/releases) and run
-`npm install -g ./pi-wiki.tgz`. Leave the server running and connect
-a trusted client to `http://127.0.0.1:43127/mcp`. The first launch creates
+`npm install -g ./pi-wiki.tgz`. Run `pi-wiki-mcp` to start one background server
+for your user. You can close the terminal. Connect a trusted client to
+the printed URL, which defaults to `http://127.0.0.1:43127/mcp`.
+Use `pi-wiki-mcp stop` to shut it down and `pi-wiki-mcp restart` to reload
+the port. See [service commands](mcp/README.md#manage-the-server) for
+temporary port overrides, logs, and foreground mode. The first launch creates
 `~/.pi/pi-wiki.yaml` with an empty vault list if the file is missing.
 See [MCP setup and access](mcp/README.md) to register a vault.
 
@@ -92,7 +97,7 @@ vaults:
 
 - `version` must be the integer `1`. An empty `vaults: {}` is valid.
   `server` is optional. Its port defaults to `43127` and accepts integers
-  from 1 to 65535. Restart MCP after changing the port.
+  from 1 to 65535. Run `pi-wiki-mcp restart` after changing the port.
 - Labels use 1–64 lowercase ASCII letters, digits, dots, underscores or
   hyphens. Start and end with a letter or digit.
 - Paths may be absolute, start with `~/` or resolve relative to the YAML
@@ -162,7 +167,8 @@ directly with `pi -e ./index.ts`.
 
 ## Build and release
 
-Run `npm run serve:http` from a checkout for development. `npm run build`
+Run `npm run serve:http` from a checkout to serve in the foreground.
+Stop it with Ctrl+C. `npm run build`
 compiles the MCP entry and its imports into `dist/` and stages the schemas
 and vault template. Pi still loads `index.ts` through its extension loader.
 `npm pack` runs the build automatically via `prepack`.
@@ -186,7 +192,7 @@ branches and 90% of functions across loaded project sources. Check the
 summary for files missing from the report. CI uploads `coverage/lcov.info`
 even when a threshold fails. The installation test runs separately.
 
-The Linux smoke test uses Bash, curl, jq and an available port 43127. It
+The Linux smoke test uses Bash, curl, jq, and a temporary loopback port. It
 installs the tarball into a temporary prefix and creates disposable vaults
 through both Pi and MCP.
 

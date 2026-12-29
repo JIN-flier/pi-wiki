@@ -205,6 +205,21 @@ test("the first request can fall back to the registry validated at server startu
   assert.match(result.notices.join(" "), /INVALID_CONFIG/);
 });
 
+test("a temporary port leaves YAML intact and only reports later configuration changes", async t => {
+  const home = await makeHome(t);
+  const file = await writeRegistry(home, {}, 43127);
+  const original = await readFile(file, "utf8");
+  const { core, port } = await startServerCore(home, 43210);
+  t.after(() => core.close());
+  assert.equal(port, 43210);
+  assert.equal(await readFile(file, "utf8"), original);
+  assert.deepEqual((await core.listLibraries()).notices, []);
+  await writeRegistry(home, {}, 43128);
+  assert.match((await core.listLibraries()).notices.join(" "), /changed to 43128.*listening on 43210/);
+  await writeRegistry(home, {}, 43210);
+  assert.deepEqual((await core.listLibraries()).notices, []);
+});
+
 test("a port change produces a restart notice instead of rebinding", async (t) => {
   const home = await makeHome(t);
   const base = await tempDir(t, "pi-wiki-port-");
