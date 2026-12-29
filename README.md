@@ -166,11 +166,16 @@ and vault template. Pi still loads `index.ts` through its extension loader.
 
 ```sh
 npm ci
+npm run lint
 npm run typecheck
 npm run test:coverage
 npm pack
 bash scripts/smoke-package.sh "flier-pi-wiki-$(node -p 'require("./package.json").version').tgz"
 ```
+
+`npm run lint` checks TypeScript and JavaScript, including tests, scripts
+and the bundled Obsidian plugins. Any ESLint error or warning fails the
+check. Use `npm run lint:vault` to check vault content separately.
 
 Use `npm test` for a quick run without coverage. CI runs the suite once
 with Node's coverage checks. It requires at least 90% of lines, 80% of
