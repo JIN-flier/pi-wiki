@@ -27,4 +27,4 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: node scripts/ci/check-docs.ts "$BASE_SHA" "$HEAD_SHA" --warn-only
+        run: node scripts/ci/check-docs.ts "$BASE_SHA" "$HEAD_SHA"

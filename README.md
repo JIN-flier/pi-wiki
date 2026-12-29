@@ -195,6 +195,48 @@ prereleases. The quick-start URL points to the latest stable release.
 The package is marked private to prevent publication to the npm registry.
 No npm credentials are required.
 
+If a release fails, check the tag and the first failing step. The release
+page can exist without its attachment. Retry a transient failure on the
+same tag. If the code needs a fix, publish a corrected version. Check any
+existing attachment before retrying. The upload never overwrites it.
+
+### Pull request checks
+
+The `package` check runs the build and test commands above. The separate
+[`docs-sync` check](.github/workflows/docs.yml) compares the whole PR with
+its merge base. To check committed changes locally, fetch the base branch
+and run the following command from the repository root.
+
+```sh
+node scripts/ci/check-docs.ts "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"
+```
+
+Update at least one matching document for each area you change.
+
+| Changed area | Matching documentation |
+| --- | --- |
+| MCP | `mcp/README.md` |
+| Commands, tools, extension entry and top-level TypeScript scripts | `README.md` or the corresponding wiki or ingest skill |
+| QMD, retrieval adapters and query or retrieval services | `RETRIEVAL.md` |
+| Other core code | `ARCHITECTURE.md`, `README.md` or `RETRIEVAL.md` |
+| Knowledge or source schema | Matching reference under `skills/wiki-ingest/references/` |
+| Obsidian plugins | The plugin README or `template/.obsidian/README.md` |
+
+The [path rules](scripts/ci/check-docs.ts) count code deletions and both
+sides of a rename. Whitespace-only edits, deletions and unchanged moves
+of documents do not count. Documentation-only PRs are welcome.
+
+If none of the outstanding changes affect documented behavior, explain
+all gaps on a separate line in the PR description. For example,
+
+```text
+Docs-Not-Needed: Extracted a private helper without changing inputs, output or errors.
+```
+
+Editing the description reruns `docs-sync`. For a local check, set
+`PR_BODY` to the description. Reviewers check the accuracy of the text
+and the explanation.
+
 ## Acknowledgments
 
 - [Pi / pi-mono](https://github.com/badlogic/pi-mono) by Mario Zechner
