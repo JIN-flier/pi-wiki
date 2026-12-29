@@ -167,10 +167,16 @@ and vault template. Pi still loads `index.ts` through its extension loader.
 ```sh
 npm ci
 npm run typecheck
-npm test
+npm run test:coverage
 npm pack
 bash scripts/smoke-package.sh "flier-pi-wiki-$(node -p 'require("./package.json").version').tgz"
 ```
+
+Use `npm test` for a quick run without coverage. CI runs the suite once
+with Node's coverage checks. It requires at least 90% of lines, 80% of
+branches and 90% of functions across loaded project sources. Check the
+summary for files missing from the report. CI uploads `coverage/lcov.info`
+even when a threshold fails. The installation test runs separately.
 
 The Linux smoke test uses Bash, curl, jq and an available port 43127. It
 installs the tarball into a temporary prefix and creates disposable vaults
