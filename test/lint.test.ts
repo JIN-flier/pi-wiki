@@ -48,6 +48,29 @@ test("vault lint passes on a consistent vault", async (t) => {
   assert.ok(report.checked >= 3);
 });
 
+test("vault lint distinguishes missing slugs from wrong prefixes and ID tails", async t => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const source = newSourceId();
+  const bare = sourceDocPath(source);
+  await put(vault.root, bare, sourceMarkdown({ id: source, sha256: sha, originalFile: "paper.txt" }));
+  await put(vault.root, `${sourceDir(source)}/paper.txt`, ORIGINAL);
+
+  const first = newKnowledgeId();
+  const second = newKnowledgeId();
+  const wrongPrefix = knowledgePath("concept", first, "note").replace("/kn-", "/src-");
+  const wrongTail = knowledgePath("concept", first, "other");
+  for (const [id, path] of [[first, wrongPrefix], [second, wrongTail]] as const) {
+    await put(vault.root, path, knowledgeMarkdown({ id, type: "concept", title: "Note", sourceRefs: [source] }));
+  }
+
+  const report = await vault.services.lintService.lint({ scope: "vault" });
+  assert.deepEqual(report.errors.map(e => [e.file, e.code]).sort(), [
+    [bare, "SLUG_REQUIRED"], [wrongPrefix, "FILENAME_MISMATCH"], [wrongTail, "FILENAME_MISMATCH"],
+  ].sort());
+  assert.deepEqual(report.warnings, []);
+});
+
 test("vault lint refuses a note whose file name carries no readable slug", async (t) => {
   const vault = await makeVault();
   t.after(() => vault.cleanup());
@@ -195,4 +218,37 @@ test("staging workspace writes candidates and records base hashes", async (t) =>
 
   await workspace.cleanup();
   assert.deepEqual(await StagingWorkspace.listRuns(stagingRoot), []);
+});
+
+test("numeric slugs in older staged and published paths survive commit with vault warnings", async t => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  const { ingestService, openWorkspace, lintService } = vault.services;
+  await vault.writeInbox("paper.txt", ORIGINAL);
+  const run = await ingestService.prepareNext();
+  assert.equal(run.kind, "prepared");
+  const workspace = await openWorkspace(run.run_id);
+  assert.ok(workspace);
+  const target = sourceDocPath(run.source_id, "2025");
+  const content = sourceMarkdown({ id: run.source_id, title: "2025", originalFile: "paper.txt", sha256: sha });
+  await workspace.writeCandidate({ kind: "source", id: run.source_id, target, action: "create", content });
+  const rewritten = await ingestService.stage({ kind: "source", action: "create", content }, run.run_id);
+  assert.equal(rewritten.target, target);
+
+  const id = newKnowledgeId();
+  const path = knowledgePath("concept", id, "2024");
+  const original = knowledgeMarkdown({ id, title: "Narwhal", type: "concept", sourceRefs: [run.source_id] });
+  await put(vault.root, path, original);
+  const update = await ingestService.stage({
+    kind: "knowledge", id, action: "update", content: original.replace("Narwhal", "Narwhal revision"),
+  }, run.run_id);
+  assert.equal(update.target, path);
+  const staged = await lintService.lint({ scope: "staged", runId: run.run_id });
+  assert.ok(staged.ok, JSON.stringify(staged.errors));
+  assert.deepEqual(staged.warnings, []);
+  assert.equal((await ingestService.commit(run.run_id)).status, "committed");
+  assert.ok((await vault.search("Narwhal")).hits.some(hit => hit.id === id));
+  const report = await lintService.lint({ scope: "vault" });
+  assert.ok(report.ok, JSON.stringify(report.errors));
+  assert.deepEqual(report.warnings.filter(w => w.code === "SLUG_REQUIRED").map(w => w.file).sort(), [target, path].sort());
 });

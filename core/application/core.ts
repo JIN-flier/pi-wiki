@@ -33,7 +33,7 @@ import {
   type ProjectAccessKind,
 } from "../bootstrap/project-config.ts";
 import { RegistryStore, type RegistrySnapshot } from "../bootstrap/registry.ts";
-import { WikiError } from "../domain/errors.ts";
+import { messageOf, WikiError } from "../domain/errors.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { isReadableVault } from "../domain/vault-layout.ts";
@@ -160,8 +160,6 @@ interface CacheMetadata {
   label: string;
   root: string;
   configHash: string;
-  users: number;
-  retired: boolean;
 }
 
 type WriteEntry = CacheMetadata & { kind: "write"; services: WikiServices };
@@ -170,10 +168,6 @@ type CacheEntry = WriteEntry | ReadEntry;
 
 function sha256(text: string | Buffer): string {
   return createHash("sha256").update(text).digest("hex");
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export function createWikiCore(options: CoreOptions = {}): WikiCore {
@@ -192,7 +186,6 @@ class Core implements WikiCore {
   private readonly registryStore: RegistryStore;
   private readonly activePort: number | undefined;
   private readonly cache = new Map<string, CacheEntry>();
-  private closed = false;
 
   constructor(options: CoreOptions, registry?: RegistryStore) {
     this.home = options.home ?? homeDirectory();
@@ -281,31 +274,24 @@ class Core implements WikiCore {
       notices.push(...warnings);
       const containers: QueryContainer[] = [];
       const issues: LibraryIssue[] = [];
-      const releases: Array<() => void> = [];
-      try {
-        for (const label of labels) {
-          const root = snapshot.canonical[label]!;
-          try {
-            const entry = await this.acquire("read", label, root);
-            releases.push(() => this.release(entry));
-            const origin = currentScope?.config
-              ? currentScope.config.managed.includes(label) ? "managed" : "linked"
-              : "registered";
-            containers.push(entry.container.forQuery({ id: label, label, root, origin }));
-          } catch (error) {
-            issues.push({
-              root: snapshot.config.vaults[label]?.path ?? label,
-              code: error instanceof WikiError && error.code === "INVALID_CONFIG" ? "CONFIG_INVALID" : "NOT_A_VAULT",
-              message: `${label}: ${messageOf(error)}`,
-            });
-          }
+      for (const label of labels) {
+        const root = snapshot.canonical[label]!;
+        try {
+          const entry = await this.getOrCreate("read", label, root);
+          const origin = currentScope?.config
+            ? currentScope.config.managed.includes(label) ? "managed" : "linked"
+            : "registered";
+          containers.push(entry.container.forQuery({ id: label, label, root, origin }));
+        } catch (error) {
+          issues.push({
+            root: snapshot.config.vaults[label]?.path ?? label,
+            code: error instanceof WikiError && error.code === "INVALID_CONFIG" ? "CONFIG_INVALID" : "NOT_A_VAULT",
+            message: `${label}: ${messageOf(error)}`,
+          });
         }
-
-        const result = await searchLibraries(containers, issues, input.query, input.top_k);
-        return { ...result, labels, notices };
-      } finally {
-        for (const release of releases.reverse()) release();
       }
+      const result = await searchLibraries(containers, issues, input.query, input.top_k);
+      return { ...result, labels, notices };
     });
   }
 
@@ -325,8 +311,7 @@ class Core implements WikiCore {
     if (!root) {
       throw new WikiError("CONFLICT", `init verification failed: label "${input.vault_label}" is not visible to Core`);
     }
-    const container = await this.acquire("read", input.vault_label, root);
-    this.release(container);
+    await this.getOrCreate("read", input.vault_label, root);
     return result;
   }
 
@@ -370,7 +355,7 @@ class Core implements WikiCore {
           ...(input.id ? { id: input.id } : {}),
           ...(input.type !== undefined ? { type: input.type as KnowledgeType } : {}),
           ...(input.target ? { target: input.target } : {}),
-          ...(input.slug ? { slug: input.slug } : {}),
+          slug: input.slug,
         },
         input.run_id,
       );
@@ -441,9 +426,7 @@ class Core implements WikiCore {
   }
 
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    for (const [key, entry] of this.cache) this.retire(key, entry);
+    this.cache.clear();
   }
 
   // ----- internal ---------------------------------------------------------
@@ -571,12 +554,8 @@ class Core implements WikiCore {
   ): Promise<T> {
     const scope = project ? await this.projectScope(project) : null;
     return this.withVaultLocks([label], scope, "read", async (snapshot, current, notices) => {
-      const entry = await this.acquire("read", label, snapshot.canonical[label]!);
-      try {
-        return await fn(entry, notices, current?.config?.linked.includes(label) ?? false);
-      } finally {
-        this.release(entry);
-      }
+      const entry = await this.getOrCreate("read", label, snapshot.canonical[label]!);
+      return fn(entry, notices, current?.config?.linked.includes(label) ?? false);
     });
   }
 
@@ -587,12 +566,8 @@ class Core implements WikiCore {
   ): Promise<T> {
     const scope = project ? await this.projectScope(project) : null;
     return this.withVaultLocks([label], scope, "maintain", async snapshot => {
-      const entry = await this.acquire("write", label, snapshot.canonical[label]!);
-      try {
-        return await fn(entry);
-      } finally {
-        this.release(entry);
-      }
+      const entry = await this.getOrCreate("write", label, snapshot.canonical[label]!);
+      return fn(entry);
     });
   }
 
@@ -609,24 +584,21 @@ class Core implements WikiCore {
   private pruneCaches(snapshot: RegistrySnapshot): void {
     for (const [key, entry] of this.cache) {
       if (snapshot.canonical[entry.label] !== entry.root) {
-        this.retire(key, entry);
+        this.cache.delete(key);
       }
     }
   }
 
-  private acquire(kind: "read", label: string, root: string): Promise<ReadEntry>;
-  private acquire(kind: "write", label: string, root: string): Promise<WriteEntry>;
-  private async acquire(kind: CacheEntry["kind"], label: string, root: string): Promise<CacheEntry> {
+  private getOrCreate(kind: "read", label: string, root: string): Promise<ReadEntry>;
+  private getOrCreate(kind: "write", label: string, root: string): Promise<WriteEntry>;
+  private async getOrCreate(kind: CacheEntry["kind"], label: string, root: string): Promise<CacheEntry> {
     const configHash = await this.configHash(root);
     const key = `${kind}\0${label}\0${root}`;
     const existing = this.cache.get(key);
-    if (existing?.configHash === configHash) {
-      existing.users += 1;
-      return existing;
-    }
-    if (existing) this.retire(key, existing);
+    if (existing?.configHash === configHash) return existing;
+    if (existing) this.cache.delete(key);
 
-    const metadata = { label, root, configHash, users: 1, retired: false };
+    const metadata = { label, root, configHash };
     let entry: CacheEntry;
     try {
       if (kind === "read") {
@@ -643,20 +615,5 @@ class Core implements WikiCore {
     }
     this.cache.set(key, entry);
     return entry;
-  }
-
-  private retire(key: string, entry: CacheEntry): void {
-    this.cache.delete(key);
-    entry.retired = true;
-    if (entry.users === 0) this.closeEntry(entry);
-  }
-
-  private release(entry: CacheEntry): void {
-    entry.users -= 1;
-    if (entry.users === 0 && entry.retired) this.closeEntry(entry);
-  }
-
-  private closeEntry(entry: CacheEntry): void {
-    if (entry.kind === "write") entry.services.close();
   }
 }

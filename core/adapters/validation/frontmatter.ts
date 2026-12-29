@@ -54,6 +54,10 @@ function normalizeScalars(value: unknown): unknown {
   return value;
 }
 
+export function asStringArray(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : undefined;
+}
+
 export function renderMarkdown(frontmatter: Record<string, unknown>, body: string): string {
   const ordered = orderKeys(frontmatter);
   const yaml = stringifyYaml(ordered, { lineWidth: 0, defaultStringType: "PLAIN" }).trimEnd();

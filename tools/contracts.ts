@@ -15,9 +15,7 @@ function contract<S extends TObject>(schema: S) {
 const vault_label = Type.String({ description: "Registered vault label from ~/.pi/pi-wiki.yaml" });
 const run_id = Type.String({ description: "Run ID returned when the inbox file was prepared" });
 const type = Type.String({ description: "Knowledge type: concept, method, topic, question" });
-const slug = Type.Optional(Type.String({
-  description: "English words for the file name. Required when the title has no Latin letters.",
-}));
+const slugFormat = "English slug without an extension, e.g. bci-2026. Keep at least one ASCII letter after normalization.";
 const runFields = { vault_label, run_id };
 
 export const vault = contract(Type.Object({ vault_label }));
@@ -39,7 +37,9 @@ export const stageWrite = contract(Type.Object({
   id: Type.Optional(Type.String({ description: "Allocated or published knowledge ID. A source ID must match the run." })),
   type: Type.Optional(type),
   target: Type.Optional(Type.String({ description: "Map name or explicit target for map candidates" })),
-  slug,
+  slug: Type.Optional(Type.String({
+    description: `${slugFormat} Required on the first write of a new note if its title yields no ASCII letters.`,
+  })),
   content: Type.String({ description: "Complete Markdown file, including YAML frontmatter" }),
 }));
 export const stageRead = contract(Type.Object({
@@ -47,7 +47,10 @@ export const stageRead = contract(Type.Object({
   target: Type.Optional(Type.String({ description: "Vault-relative target path" })),
   path: Type.Optional(Type.String({ description: "Staged path inside the run, e.g. changes/wiki/..." })),
 }));
-export const allocateId = contract(Type.Object({ ...runFields, type, slug }));
+export const allocateId = contract(Type.Object({
+  ...runFields, type,
+  slug: Type.Optional(Type.String({ description: `${slugFormat} Optional path preview only.` })),
+}));
 export const lint = contract(Type.Object({
   vault_label,
   scope: Type.Optional(Type.Union([Type.Literal("staged"), Type.Literal("vault")], { default: "staged" })),

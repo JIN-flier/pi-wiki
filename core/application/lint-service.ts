@@ -5,7 +5,10 @@
  * against the union of candidates and published vault. `vault` validates the
  * published files themselves, including originals and manifest agreement.
  */
-import { documentKind, isSourceNotePath, isKnowledgeId, isSourceId, isSafeRelativePath, parseEntityStem, stemBelongsToId, entityTail } from "../domain/identity.ts";
+import {
+  documentKind, entityTail, hasReadableSlug, isKnowledgeId, isSafeRelativePath, isSourceId,
+  isSourceNotePath, parseEntityStem, stemBelongsToId,
+} from "../domain/identity.ts";
 import { isKnowledgeType, KNOWLEDGE_DIRS } from "../domain/knowledge.ts";
 import type { IngestWorkspace } from "../ports/ingest-workspace.ts";
 import type { ManifestRepository } from "../ports/manifest-repository.ts";
@@ -14,7 +17,7 @@ import type { Schemas } from "../adapters/validation/schema-validator.ts";
 import { validateFrontmatter } from "../adapters/validation/schema-validator.ts";
 import { sha256Document, sha256File } from "../adapters/validation/hash.ts";
 import { extractLinks } from "../adapters/validation/link-validator.ts";
-import { parseMarkdown } from "../adapters/validation/frontmatter.ts";
+import { asStringArray, parseMarkdown } from "../adapters/validation/frontmatter.ts";
 import { publishedSnapshot } from "./read-published.ts";
 
 export type LintIssueCode =
@@ -106,17 +109,22 @@ export class LintService {
         continue;
       }
       const kind = documentKind(doc.path);
-      if (!doc.hasFrontmatter && (kind === "source" || kind === "knowledge")) {
-        errors.push(
-          issue("FRONTMATTER_PARSE", doc.path, undefined, "missing YAML frontmatter", "Add the required frontmatter"),
-        );
-        continue;
+      if (kind === "source" || kind === "knowledge") {
+        const name = noteName(doc.path);
+        const slug = name.parsed?.slug;
+        if (slug && !hasReadableSlug(slug)) {
+          warnings.push(issue("SLUG_REQUIRED", doc.path, "id", "Legacy numeric slug. New names require an ASCII letter."));
+        }
+        if (!doc.hasFrontmatter) {
+          errors.push(issue("FRONTMATTER_PARSE", doc.path, undefined, "missing YAML frontmatter", "Add the required frontmatter"));
+          continue;
+        }
+        this.checkNote(doc, kind, name, errors);
       }
       if (kind === "source") {
-        const result = await this.checkSourceEntity(doc, snapshot);
-        errors.push(...result.errors);
+        await this.checkOriginal(doc, snapshot, errors);
       } else if (kind === "knowledge") {
-        const result = this.checkKnowledgeEntity(doc, sourceIds, knowledgeIds, documentPaths);
+        const result = checkKnowledgeLinks(doc, sourceIds, knowledgeIds, documentPaths);
         errors.push(...result.errors);
         warnings.push(...result.warnings);
       } else {
@@ -240,17 +248,17 @@ export class LintService {
       if (change.action === "update" && typeof publishedId === "string" && publishedId !== id) {
         errors.push(issue("ID_CHANGED", doc.path, "id", `an update cannot change the id (${publishedId} -> ${String(id)})`, "Keep the published id"));
       }
+      if (change.kind === "knowledge" && change.id !== undefined && change.id !== id) {
+        errors.push(issue("ID_CHANGED", doc.path, "id", `expected staged id ${change.id}`, "Keep the allocated or published id"));
+      }
+      this.checkNote(doc, change.kind, noteName(doc.path), errors);
       if (change.kind === "source") {
-        const result = await this.checkSourceEntity(doc, snapshot, state);
-        errors.push(...result.errors);
+        await this.checkOriginal(doc, snapshot, errors, state);
         if (id !== state.source_id || (change.id !== undefined && change.id !== state.source_id)) {
           errors.push(issue("SOURCE_MISMATCH", doc.path, "id", `expected this run's source ${state.source_id}`, "Use the source id reported by /wiki-ingest"));
         }
       } else {
-        if (change.id !== undefined && change.id !== id) {
-          errors.push(issue("ID_CHANGED", doc.path, "id", `expected staged id ${change.id}`, "Keep the allocated or published id"));
-        }
-        const result = this.checkKnowledgeEntity(doc, sourceIds, knowledgeIds, documentPaths);
+        const result = checkKnowledgeLinks(doc, sourceIds, knowledgeIds, documentPaths);
         errors.push(...result.errors);
         warnings.push(...result.warnings);
       }
@@ -266,31 +274,43 @@ export class LintService {
     };
   }
 
-  private async checkSourceEntity(
-    doc: { path: string; frontmatter: Record<string, unknown>; body: string },
-    snapshot: VaultSnapshot,
-    state?: { input_sha256: string; input_original_name: string },
-  ): Promise<{ errors: LintIssue[] }> {
-    const errors: LintIssue[] = [];
-    const schema = this.schemas.source;
-    for (const schemaIssue of validateFrontmatter(schema, doc.frontmatter)) {
-      errors.push(issue(schemaIssue.code, doc.path, schemaIssue.field, schemaIssue.message));
+  private checkNote(
+    doc: VaultDocument,
+    kind: "source" | "knowledge",
+    { stem, parsed }: ReturnType<typeof noteName>,
+    errors: LintIssue[],
+  ) {
+    for (const problem of validateFrontmatter(this.schemas[kind], doc.frontmatter)) {
+      errors.push(issue(problem.code, doc.path, problem.field, problem.message));
     }
-    const id = doc.frontmatter.id;
-    if (typeof id === "string" && !isSourceId(id)) {
-      errors.push(issue("ID_INVALID", doc.path, "id", `${id} is not a src-<uuidv7> id`, "Let Core allocate the id"));
+    const { id, type } = doc.frontmatter;
+    if (typeof id !== "string") return;
+    const prefix = kind === "source" ? "src" : "kn";
+    const validId = kind === "source" ? isSourceId(id) : isKnowledgeId(id);
+    if (!validId) {
+      errors.push(issue("ID_INVALID", doc.path, "id", `${id} is not a ${prefix}-<uuidv7> id`, "Let Core allocate the id"));
     }
-    if (typeof id === "string" && !isSourceNotePath(doc.path)) {
+    if (kind === "source" && !isSourceNotePath(doc.path)) {
       errors.push(issue("FILENAME_MISMATCH", doc.path, "id", "source note must sit at sources/<stem>/<stem>.md", "Rename the note to its stem"));
     }
-    if (typeof id === "string") {
-      const stem = noteStem(doc.path);
-      if (!stemBelongsToId(stem, id, "src")) {
-        errors.push(issue("FILENAME_MISMATCH", doc.path, "id", `${stem} must use a slug and the id suffix ${entityTail(id)}`, "Rename the file to its id stem"));
-      } else if (!parseEntityStem(stem)?.slug) {
-        errors.push(issue("SLUG_REQUIRED", doc.path, "id", `${stem} has no readable slug`, "Pass an English slug; this title has no Latin letters"));
-      }
+    const expected = isKnowledgeType(type) ? KNOWLEDGE_DIRS[type] : undefined;
+    if (kind === "knowledge" && !expected) return;
+    if ((kind === "knowledge" && documentKind(doc.path) !== kind) || !stemBelongsToId(parsed, id, prefix)) {
+      errors.push(issue("FILENAME_MISMATCH", doc.path, "id", `${stem} must use a slug and the id suffix ${entityTail(id)}`, "Rename the file to its id stem"));
+    } else if (!parsed?.slug) {
+      errors.push(issue("SLUG_REQUIRED", doc.path, "id", `${stem} has no readable slug`, "Pass an English slug containing at least one ASCII letter"));
+    } else if (kind === "knowledge" && doc.path.split("/")[1] !== expected) {
+      errors.push(issue("PATH_CONVENTION", doc.path, "type", `${type} belongs in wiki/${expected}/`, "Move the candidate to the directory matching its type"));
     }
+  }
+
+  private async checkOriginal(
+    doc: VaultDocument,
+    snapshot: VaultSnapshot,
+    errors: LintIssue[],
+    state?: { input_sha256: string; input_original_name: string },
+  ): Promise<void> {
+    const id = doc.frontmatter.id;
     const originalFile = doc.frontmatter.original_file;
     if (typeof originalFile === "string" && (originalFile.includes("/") || originalFile.includes("\\"))) {
       errors.push(issue("PATH_UNSAFE", doc.path, "original_file", "original_file must be a plain file name", "Use the input file name only"));
@@ -303,7 +323,7 @@ export class LintService {
       if (doc.frontmatter.sha256 !== state.input_sha256) {
         errors.push(issue("HASH_MISMATCH", doc.path, "sha256", "sha256 does not match this run's input hash", "Copy the sha256 from the ingest kickoff"));
       }
-      return { errors };
+      return;
     }
 
     if (typeof id === "string" && typeof originalFile === "string") {
@@ -314,7 +334,6 @@ export class LintService {
         await this.hashSource(source.originalPath, doc.frontmatter.sha256, doc.path, errors);
       }
     }
-    return { errors };
   }
 
   private async hashSource(
@@ -332,55 +351,34 @@ export class LintService {
       errors.push(issue("ORIGINAL_MISSING", file, "original_file", `stored original ${originalPath} cannot be read`, "Restore the original file"));
     }
   }
+}
 
-  private checkKnowledgeEntity(
-    doc: { path: string; frontmatter: Record<string, unknown>; body: string },
-    sourceIds: Set<string>,
-    knowledgeIds: Set<string>,
-    documentPaths: Set<string>,
-  ): { errors: LintIssue[]; warnings: LintIssue[] } {
-    const errors: LintIssue[] = [];
-    const warnings: LintIssue[] = [];
-    for (const schemaIssue of validateFrontmatter(this.schemas.knowledge, doc.frontmatter)) {
-      errors.push(issue(schemaIssue.code, doc.path, schemaIssue.field, schemaIssue.message));
+function checkKnowledgeLinks(
+  doc: VaultDocument,
+  sourceIds: Set<string>,
+  knowledgeIds: Set<string>,
+  documentPaths: Set<string>,
+) {
+  const errors: LintIssue[] = [];
+  const warnings: LintIssue[] = [];
+  const id = doc.frontmatter.id;
+  for (const ref of asStringArray(doc.frontmatter.source_refs) ?? []) {
+    if (!isSourceId(ref)) {
+      errors.push(issue("REF_INVALID", doc.path, "source_refs", `${ref} is not a source id`, "Use a src-<uuidv7> id"));
+    } else if (!sourceIds.has(ref)) {
+      errors.push(issue("LINK_NOT_FOUND", doc.path, "source_refs", `source ${ref} does not exist`, "Point at a staged or published source"));
     }
-    const id = doc.frontmatter.id;
-    const type = doc.frontmatter.type;
-    if (typeof id === "string" && !isKnowledgeId(id)) {
-      errors.push(issue("ID_INVALID", doc.path, "id", `${id} is not a kn-<uuidv7> id`, "Let Core allocate the id"));
-    }
-    if (isKnowledgeType(type) && typeof id === "string") {
-      const stem = noteStem(doc.path);
-      if (documentKind(doc.path) !== "knowledge" || !stemBelongsToId(stem, id, "kn")) {
-        errors.push(issue("FILENAME_MISMATCH", doc.path, "id", `${stem} must use a slug and the id suffix ${entityTail(id)}`, "Rename the file to its id stem"));
-      } else if (!parseEntityStem(stem)?.slug) {
-        errors.push(issue("SLUG_REQUIRED", doc.path, "id", `${stem} has no readable slug`, "Pass an English slug; this title has no Latin letters"));
-      } else {
-        const dir = doc.path.split("/")[1] ?? "";
-        const expected = KNOWLEDGE_DIRS[type];
-        if (dir !== expected) {
-          errors.push(issue("PATH_CONVENTION", doc.path, "type", `${type} belongs in wiki/${expected}/`, "Move the candidate to the directory matching its type"));
-        }
-      }
-    }
-    for (const ref of asStringArray(doc.frontmatter.source_refs)) {
-      if (!isSourceId(ref)) {
-        errors.push(issue("REF_INVALID", doc.path, "source_refs", `${ref} is not a source id`, "Use a src-<uuidv7> id"));
-      } else if (!sourceIds.has(ref)) {
-        errors.push(issue("LINK_NOT_FOUND", doc.path, "source_refs", `source ${ref} does not exist`, "Point at a staged or published source"));
-      }
-    }
-    for (const ref of asStringArray(doc.frontmatter.related)) {
-      if (!isKnowledgeId(ref)) {
-        errors.push(issue("REF_INVALID", doc.path, "related", `${ref} is not a knowledge id`, "Use a kn-<uuidv7> id"));
-      } else if (!knowledgeIds.has(ref)) {
-        errors.push(issue("LINK_NOT_FOUND", doc.path, "related", `knowledge ${ref} does not exist`, "Point at a staged or published note"));
-      }
-      if (ref === id) warnings.push(issue("SELF_REFERENCE", doc.path, "related", "note links to itself", "Remove the self reference"));
-    }
-    errors.push(...linksCheck(doc, sourceIds, knowledgeIds, documentPaths).errors);
-    return { errors, warnings };
   }
+  for (const ref of asStringArray(doc.frontmatter.related) ?? []) {
+    if (!isKnowledgeId(ref)) {
+      errors.push(issue("REF_INVALID", doc.path, "related", `${ref} is not a knowledge id`, "Use a kn-<uuidv7> id"));
+    } else if (!knowledgeIds.has(ref)) {
+      errors.push(issue("LINK_NOT_FOUND", doc.path, "related", `knowledge ${ref} does not exist`, "Point at a staged or published note"));
+    }
+    if (ref === id) warnings.push(issue("SELF_REFERENCE", doc.path, "related", "note links to itself", "Remove the self reference"));
+  }
+  errors.push(...linksCheck(doc, sourceIds, knowledgeIds, documentPaths).errors);
+  return { errors, warnings };
 }
 
 function indexDocuments(documents: Map<string, VaultDocument>) {
@@ -434,17 +432,14 @@ function linksCheck(
   return { errors };
 }
 
-function noteStem(path: string): string {
-  return (path.split("/").pop() ?? path).replace(/\.md$/, "");
+function noteName(path: string) {
+  const stem = (path.split("/").pop() ?? path).replace(/\.md$/, "");
+  return { stem, parsed: parseEntityStem(stem) };
 }
 
 function normalizeTarget(target: string): string {
   const cleaned = target.replace(/^\.\//, "").replace(/^\/+/, "").trim();
   return cleaned.endsWith(".md") || cleaned === "" ? cleaned : `${cleaned}.md`;
-}
-
-function asStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
 function issue(

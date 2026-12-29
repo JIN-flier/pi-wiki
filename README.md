@@ -128,9 +128,12 @@ Every Pi tool requires `vault_label`. Only `/wiki-init` accepts a vault root pat
 | Refresh search | `wiki_index` accepts `sync` or `rebuild` on a managed vault. |
 
 For an irreparable input, pass `failure_reason` to `wiki_abandon` to count
-one failed run toward quarantine. Omit it for cancellation. A first source
-or new knowledge note whose title cannot produce a Latin-letter file name
-requires an English `slug` in `wiki_stage_write`.
+one failed run toward quarantine. Omit it for cancellation.
+
+A new source or knowledge file needs at least one ASCII letter in its
+normalized slug. For a title such as `脑机接口 2026`, pass `slug: "bci-2026"`
+to `wiki_stage_write`. Vault lint warns about older numeric slugs.
+Existing files and staged candidates keep their paths.
 
 See the [ingest workflow](skills/wiki-ingest/SKILL.md#order-of-work) for
 classification and staging, or the [MCP tool reference](mcp/README.md#tool-reference)

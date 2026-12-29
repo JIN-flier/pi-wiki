@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { Value } from "typebox/value";
 import { createWikiCore } from "../core/application/core.ts";
+import { allocateId, stageWrite } from "../tools/contracts.ts";
 import { registerLintTool } from "../tools/wiki-lint.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
 import { readTools } from "../mcp/tools/read.ts";
@@ -102,6 +103,15 @@ test("every MCP tool requires vault_label and run-scoped tools require run_id", 
       assert.ok(required.includes(field), tool.name + " must require " + field);
     }
   }
+});
+
+test("slug guidance distinguishes the allocation preview from the first staged name", () => {
+  const preview = Reflect.get(allocateId.schema.properties.slug, "description");
+  const write = Reflect.get(stageWrite.schema.properties.slug, "description");
+  assert.match(preview, /preview/i);
+  assert.doesNotMatch(preview, /required|title/i);
+  assert.match(write, /title/i);
+  for (const description of [preview, write]) assert.match(description, /without an extension/i);
 });
 
 test("search and lint schemas reject invalid limits and scopes", async (t) => {

@@ -37,7 +37,6 @@ export interface WikiServices {
   openWorkspace(runId: string): Promise<IngestWorkspace | null>;
   listRuns(): Promise<string[]>;
   stagingRoot: string;
-  close(): void;
 }
 
 function workspaceDir(root: string, config: WikiConfig): string {
@@ -111,6 +110,5 @@ export async function createServices(options: {
     openWorkspace,
     listRuns,
     stagingRoot,
-    close: () => indexer.close(),
   };
 }

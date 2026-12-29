@@ -57,8 +57,8 @@ export class ContextBuilder {
   ): Promise<BuiltContext> {
     const libraries = options.libraries ?? [];
     const multi = libraries.length > 1;
-    const resolution = await this.resolver.resolve(hits);
-    const byKey = new Map(resolution.resolved.map((entity) => [federatedKey(entity), entity]));
+    const resolved = await this.resolver.resolve(hits);
+    const byKey = new Map(resolved.map((entity) => [federatedKey(entity), entity]));
     const used: RetrievalHit[] = [];
     const missing: RetrievalHit[] = [];
     const truncated: RetrievalHit[] = [];

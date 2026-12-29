@@ -40,5 +40,9 @@ export function describeWikiError(error: unknown): string {
     const details = error.details ? `\n${error.details}` : "";
     return `${error.code}: ${error.message}${details}`;
   }
+  return messageOf(error);
+}
+
+export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

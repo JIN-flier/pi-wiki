@@ -94,7 +94,6 @@ test("missing local model configuration degrades only the vector channel", async
     "    vector: { mode: local, profile: missing }",
   ].join("\n"));
   const services = await createServices({ root });
-  t.after(() => services.close());
   const doc = note("Recovery", "Database rollback.");
   await seedVault(root, [doc], { index: false });
   const status = await services.indexService.rebuild();

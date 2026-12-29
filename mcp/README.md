@@ -112,9 +112,10 @@ For `wiki_write_stage_write`, additional requirements depend on `kind`:
 - `source`: the run supplies the source ID; if you pass `id`, it must match.
 - `index`: the target is `index.md`.
 
-On the first write of a source or new knowledge note, supply an English
-`slug` if the title cannot produce a Latin-letter file name. Otherwise Core
-derives the slug from the title. Rewriting the same staged note or updating
+For a new source or knowledge note, Core derives a slug from the title.
+If the normalized name contains no ASCII letter, pass an English `slug`
+to `wiki_write_stage_write`. A numeric slug such as `2026` is invalid
+even for an ID allocation preview. Rewriting the same staged note or updating
 an existing knowledge note keeps its established path.
 
 ## Trust and project access

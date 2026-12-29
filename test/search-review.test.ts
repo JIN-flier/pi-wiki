@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { registerQueryCommand } from "../commands/wiki-query.ts";
 import { createWikiCore } from "../core/application/core.ts";
+import { publishedVault } from "../core/application/read-published.ts";
 import { MarkdownVault } from "../core/adapters/markdown/markdown-vault.ts";
 import { QmdRetriever } from "../core/adapters/qmd/qmd-retriever.ts";
 import { WikiRetriever } from "../core/adapters/retrieval/wiki-retriever.ts";
@@ -144,7 +145,7 @@ test("a single vault keeps its own context budget and wiki traversal obeys maxNo
   const result = await core.search({ query: "Narwhal", vault_label: "test" });
   assert.equal(result.context.used.length, 5);
   assert.deepEqual(result.context.truncated, []);
-  const wiki = new WikiRetriever(new MarkdownVault(root), { maxNodes: 1 });
+  const wiki = new WikiRetriever(publishedVault(new MarkdownVault(root)), { maxNodes: 1 });
   assert.equal((await wiki.search("Narwhal", { topK: 10 })).length, 1);
 });
 
@@ -162,7 +163,7 @@ test("wiki top_k limits seeds and allows at most three nodes per seed slot", asy
       content: knowledgeMarkdown({ id, title: "Habitat", type: "concept", sourceRefs: [] }),
     })),
   ], { index: false });
-  const wiki = new WikiRetriever(new MarkdownVault(root));
+  const wiki = new WikiRetriever(publishedVault(new MarkdownVault(root)));
   const hits = await wiki.search("Narwhal", { topK: 1 });
   assert.deepEqual(hits.map(hit => hit.id), [seed, related[0], related[1]]);
 });
@@ -256,4 +257,16 @@ test("Pi reports unavailable retrieval when only BM25 is enabled without an inde
     toolContext(w.project),
   );
   assert.match(result.content[0]!.text, /unavailable|no retriever/i);
+});
+
+test("single-vault fusion preserves both retrievers' contributions and the configured k", async t => {
+  const { core, root } = await world(t);
+  await seedVault(root, [note("Narwhal observation")]);
+  for (const [k, expected] of [[60, 2 / 61], [0, 2]] as const) {
+    await writeFile(join(root, ".wiki/config.yaml"), `retrieval: { fusion: { rrf_k: ${k} } }`);
+    const result = await core.search({ query: "Narwhal", vault_label: "test" });
+    assert.deepEqual(result.hits[0]?.retrievedBy, ["bm25", "wiki"]);
+    assert.equal(result.hits[0]?.fusionScore, expected);
+    assert.ok(result.context.text.includes("fusion " + expected.toFixed(4)));
+  }
 });

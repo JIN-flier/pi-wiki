@@ -16,5 +16,4 @@ export interface Indexer {
   rebuild(documents: IndexDocument[]): Promise<IndexStatus>;
   /** Bring the index in line with `documents`, touching only what changed. */
   sync(documents: IndexDocument[]): Promise<IndexStatus>;
-  close(): void;
 }

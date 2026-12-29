@@ -38,10 +38,6 @@ export class QmdIndexer implements Indexer {
     return this.write(documents, false);
   }
 
-  close(): void {
-    // Each operation owns and awaits its SDK handles, including failed runs.
-  }
-
   private async write(documents: IndexDocument[], rebuild: boolean): Promise<IndexStatus> {
     const { createStore } = await loadQmd();
     assertIndexFiles(this.dbPath, this.root);

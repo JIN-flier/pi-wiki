@@ -115,7 +115,7 @@ test("ingest publishes source and knowledge only after lint passes", async (t) =
   snapshot = await vault.services.vault.snapshot();
   assert.equal(snapshot.sources.length, 1);
   assert.equal(snapshot.knowledge.length, 1);
-  assert.equal(snapshot.knowledge[0]?.frontmatter.source_refs?.[0], run.source_id);
+  assert.deepEqual(snapshot.knowledge[0]?.frontmatter.source_refs, [run.source_id]);
 
   const sourcePath = snapshot.sources[0]?.path ?? "";
   const sourceDir = join(vault.root, dirname(sourcePath));
@@ -449,4 +449,33 @@ test("vault lint stays green after ingesting a Markdown document", async (t) => 
 
   const report = await vault.services.lintService.lint({ scope: "vault" });
   assert.equal(report.ok, true, JSON.stringify(report.errors));
+});
+
+test("invalid slugs leave allocation and staging untouched", async t => {
+  const vault = await makeVault();
+  t.after(() => vault.cleanup());
+  await vault.writeInbox("paper.txt", DOCUMENT);
+  const ingest = vault.services.ingestService;
+  const run = await ingest.prepareNext();
+  assert.equal(run.kind, "prepared");
+  const before = await ingest.status(run.run_id);
+  for (const slug of ["not/valid", "paper.md", "", "2026", "123-456", "1".repeat(60) + "-bci"]) {
+    await assert.rejects(ingest.allocateKnowledgeId("concept", run.run_id, slug), /slug/);
+    assert.deepEqual(await ingest.status(run.run_id), before);
+  }
+  const content = sourceMarkdown({
+    id: run.source_id, title: "脑机接口 2026", originalFile: run.input_original_name, sha256: run.input_sha256,
+  });
+  await assert.rejects(ingest.stage({ kind: "source", action: "create", content }, run.run_id), /slug/);
+  await assert.rejects(ingest.stage({ kind: "source", action: "create", slug: "2026", content }, run.run_id), /slug/);
+  assert.deepEqual((await ingest.listStage(run.run_id)).changes, []);
+  const first = await ingest.stage({ kind: "source", action: "create", slug: "bci-2026", content }, run.run_id);
+  assert.match(first.target, /src-bci-2026-/);
+  const note = await ingest.allocateKnowledgeId("concept", run.run_id, "Preview");
+  assert.match(note.target ?? "", /kn-preview-/);
+  const change = await ingest.stage({
+    kind: "knowledge", action: "create", id: note.id, type: "concept",
+    content: knowledgeMarkdown({ id: note.id, type: "concept", title: "BCI 脑机接口 2026", sourceRefs: [run.source_id] }),
+  }, run.run_id);
+  assert.match(change.target, /kn-bci-2026-/);
 });

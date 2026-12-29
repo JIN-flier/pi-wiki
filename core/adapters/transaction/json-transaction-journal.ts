@@ -1,6 +1,6 @@
 import { lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { documentKind, isUuidV7, isSafeRelativePath, isSourceId, stemBelongsToId } from "../../domain/identity.ts";
+import { documentKind, isUuidV7, isSafeRelativePath, isSourceId, parseEntityStem, stemBelongsToId } from "../../domain/identity.ts";
 import type { CommitJournal, JournalError, JournalFile, TransactionStore } from "../../ports/transaction-store.ts";
 import { WikiError } from "../../domain/errors.ts";
 import { writeJsonAtomic } from "../atomic-json.ts";
@@ -120,7 +120,8 @@ export class JsonTransactionJournal implements TransactionStore {
     const sources = journal.steps.filter(step => documentKind(step.target) === "source");
     const source = sources[0]?.target;
     const original = journal.originals[0]!.to;
-    if (!source || sources.length !== 1 || !stemBelongsToId(basename(source, ".md"), journal.source_id, "src") ||
+    if (!source || sources.length !== 1 ||
+        !stemBelongsToId(parseEntityStem(basename(source, ".md")), journal.source_id, "src") ||
         dirname(original) !== dirname(source) || basename(original) !== basename(journal.input_path) || original === source) {
       throw new Error(`Inconsistent source or original in ${file}`);
     }

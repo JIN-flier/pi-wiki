@@ -1,10 +1,3 @@
-/**
- * Port: turn retrieval ids into entities a reader can quote.
- *
- * Retrieval knows ids, ranks and evidence. Something has to open the vault a
- * hit came from and bring back the body, the title and the neighbours. That is
- * a resolver, so the context builder never learns what a vault or a library is.
- */
 import type { RetrievalHit } from "../domain/retrieval.ts";
 
 export interface ResolvedEntity {
@@ -28,11 +21,6 @@ export interface ResolvedEntity {
   originalPath?: string;
 }
 
-export interface EntityResolution {
-  resolved: ResolvedEntity[];
-  missing: RetrievalHit[];
-}
-
 export interface EntityResolver {
-  resolve(hits: RetrievalHit[]): Promise<EntityResolution>;
+  resolve(hits: RetrievalHit[]): Promise<ResolvedEntity[]>;
 }

@@ -97,8 +97,9 @@ for the implications of running without project identity.
    project file after waiting. If the label now points elsewhere, Core
    refuses the operation.
 3. Core caches read containers and write services by label, canonical root
-   and vault configuration digest. A remap or changed config retires the old
-   entry. Reference counts keep it alive until current users finish.
+   and vault configuration digest. A remap or changed config evicts the old
+   entry. In-flight calls retain their own references. Each QMD operation
+   closes its own handles, including when it fails.
 
 `listLibraries` reports vault status. `search`, `read` and linked-vault lint use
 published content. Managed-vault lint also checks drafts. Read containers
@@ -106,6 +107,13 @@ exclude ingest and recovery services and separate navigation pages from
 [retrieval](RETRIEVAL.md). Core skips caching missing or unusable indexes
 so later reads pick up a rebuild. QMD may update SQLite cache or journal
 files during search without changing vault content.
+
+The raw snapshot retains identifiable documents for lint, manifest rebuilds,
+updates and inbox deduplication, including draft and archived sources. The
+published reader checks required scalar types before exposing an entity to
+read, search or indexing. It keeps only strings in optional lists such as
+`related` and `authors`. Lint sees the original values. Neither view rewrites
+the Markdown.
 
 ## Locks and concurrency
 

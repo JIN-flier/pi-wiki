@@ -6,7 +6,7 @@
  * the context builder can render a note without knowing about vault structure.
  */
 import type { RetrievalHit } from "../../domain/retrieval.ts";
-import type { EntityResolution, EntityResolver, ResolvedEntity } from "../../ports/entity-resolver.ts";
+import type { EntityResolver, ResolvedEntity } from "../../ports/entity-resolver.ts";
 import type { VaultReader } from "../../ports/vault-repository.ts";
 
 export class VaultEntityResolver implements EntityResolver {
@@ -18,20 +18,16 @@ export class VaultEntityResolver implements EntityResolver {
     this.vault = vault;
   }
 
-  async resolve(hits: RetrievalHit[]): Promise<EntityResolution> {
+  async resolve(hits: RetrievalHit[]): Promise<ResolvedEntity[]> {
     const snapshot = await this.vault.snapshot();
     const knowledge = new Map(snapshot.knowledge.map((note) => [note.id, note]));
     const sources = new Map(snapshot.sources.map((source) => [source.id, source]));
     const resolved: ResolvedEntity[] = [];
-    const missing: RetrievalHit[] = [];
 
     for (const hit of hits) {
       if (hit.entityType === "knowledge") {
         const note = knowledge.get(hit.id);
-        if (!note) {
-          missing.push(hit);
-          continue;
-        }
+        if (!note) continue;
         resolved.push({
           library: this.library,
           entityType: "knowledge",
@@ -50,10 +46,7 @@ export class VaultEntityResolver implements EntityResolver {
         continue;
       }
       const source = sources.get(hit.id);
-      if (!source) {
-        missing.push(hit);
-        continue;
-      }
+      if (!source) continue;
       resolved.push({
         library: this.library,
         entityType: "source",
@@ -70,6 +63,6 @@ export class VaultEntityResolver implements EntityResolver {
       });
     }
 
-    return { resolved, missing };
+    return resolved;
   }
 }

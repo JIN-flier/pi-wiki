@@ -109,10 +109,10 @@ export class WikiRetriever implements Retriever {
 function matchScore(note: KnowledgeEntity, tokens: string[]): number {
   const { title, aliases, tags, summary } = note.frontmatter;
   const haystacks: Array<[string, number]> = [
-    [title ?? "", 3],
+    [title, 3],
     [(aliases ?? []).join(" "), 2],
     [(tags ?? []).join(" "), 2],
-    [summary ?? "", 1],
+    [summary, 1],
   ];
   let score = 0;
   for (const token of tokens) {
