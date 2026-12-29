@@ -9,6 +9,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  hasReadableSlug,
   INDEX_DOC_PATH,
   MAP_LIST_PATH,
   isSafeRelativePath,
@@ -24,7 +25,7 @@ import {
   uuidv7,
 } from "../domain/identity.ts";
 import { isKnowledgeType } from "../domain/knowledge.ts";
-import { WikiError } from "../domain/errors.ts";
+import { messageOf, WikiError } from "../domain/errors.ts";
 import type { KnowledgeType } from "../domain/knowledge.ts";
 import { fileDigest, sha256Document, sha256File, sha256Text } from "../adapters/validation/hash.ts";
 import { parseMarkdown } from "../adapters/validation/frontmatter.ts";
@@ -286,11 +287,11 @@ export class IngestService {
     if (!OPEN_STATUSES.includes(state.status)) {
       throw new Error(`run ${state.run_id} is ${state.status}; cannot allocate ids`);
     }
+    const readable = normalizeSlug(slug);
     const id = newKnowledgeId();
     state.allocated_ids = [...(state.allocated_ids ?? []), id];
     state.updated_at = new Date().toISOString();
     await workspace.saveState(state);
-    const readable = normalizeSlug(slug);
     return readable ? { id, target: knowledgePath(type, id, readable) } : { id };
   }
 
@@ -668,20 +669,11 @@ export class IngestService {
     }
   }
 
-  /**
-   * The readable half of a file name: an explicit slug wins, otherwise the
-   * title is slugified. A title with no Latin letters has no readable form, so
-   * the caller must supply one rather than ship `kn-<tail>`.
-   */
   private slugFor(request: StageRequest): string {
     const explicit = normalizeSlug(request.slug);
     if (explicit) return explicit;
-    const title = parseMarkdown(request.content).frontmatter.title;
-    const derived = typeof title === "string" ? slugify(title) : "";
-    if (!derived) {
-      throw new Error("this title has no Latin letters; pass slug with an English rendering of the title");
-    }
-    return derived;
+    const { title } = parseMarkdown(request.content).frontmatter;
+    return newFileSlug(typeof title === "string" ? title : "");
   }
 
   private async resolveKnowledgeTarget(
@@ -752,7 +744,7 @@ export class IngestService {
   private async ingestedShas(): Promise<Set<string>> {
     // Visibility controls reads. Even a draft or archived source owns its input.
     const { sources } = await this.vault.snapshot();
-    return new Set(sources.map(source => source.frontmatter.sha256));
+    return new Set(sources.map(source => source.frontmatter.sha256).filter(hash => typeof hash === "string"));
   }
 
   private recordFailure(state: IngestState, reason: string) {
@@ -809,18 +801,22 @@ function basename(path: string): string {
 
 /** An explicit slug is normalised, never accepted verbatim. */
 function normalizeSlug(slug: string | undefined): string {
-  if (!slug) return "";
+  if (slug === undefined) return "";
   if (!/^[A-Za-z0-9][A-Za-z0-9 -]*$/.test(slug)) {
-    throw new Error(`slug ${JSON.stringify(slug)} must be ASCII letters, digits, spaces or hyphens`);
+    throw new WikiError("INVALID_INPUT", `slug ${JSON.stringify(slug)} must be ASCII letters, digits, spaces or hyphens`);
   }
-  return slugify(slug);
+  return newFileSlug(slug);
+}
+
+function newFileSlug(text: string): string {
+  const normalized = slugify(text);
+  if (!hasReadableSlug(normalized)) {
+    throw new WikiError("INVALID_INPUT", "pass an English slug containing at least one ASCII letter after normalization");
+  }
+  return normalized;
 }
 
 /** The frozen slug of a staged target like `wiki/methods/kn-<slug>-<tail>.md`. */
 function slugOfTarget(target: string): string {
   return parseEntityStem(basename(target).replace(/\.md$/, ""))?.slug ?? "";
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

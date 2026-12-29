@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { FederatedEntityResolver } from "../core/adapters/markdown/federated-entity-resolver.ts";
 import { VaultEntityResolver } from "../core/adapters/markdown/vault-entity-resolver.ts";
+import { publishedVault } from "../core/application/read-published.ts";
 import { MarkdownVault } from "../core/adapters/markdown/markdown-vault.ts";
 import { dedupeAcrossLibraries } from "../core/domain/duplicates.ts";
 import { createLibraryFusion } from "../core/adapters/retrieval/library-fusion.ts";
@@ -16,7 +17,6 @@ import { FederatedQueryService } from "../core/application/federated-query-servi
 import { createQueryContainer } from "../core/bootstrap/create-query-container.ts";
 import { createWikiCore } from "../core/application/core.ts";
 import { knowledgePath, newKnowledgeId } from "../core/domain/identity.ts";
-import type { LibraryRef } from "../core/domain/library.ts";
 import type { RetrievalHit } from "../core/domain/retrieval.ts";
 import { registerStagingTools } from "../tools/wiki-staging.ts";
 import { fakePi, toolContext } from "./helpers/pi.ts";
@@ -102,21 +102,21 @@ test("a linked vault with no index answers from Markdown and gains no file", asy
   assert.deepEqual(await hashTree(w.alphaRoot), before);
 });
 
-test("one library throwing does not take the answer with it", async (t) => {
+test("an open library failing retrieval preserves the other library's global RRF score", async (t) => {
   const base = await tempDir(t, "pi-wiki-fed-throw-");
   const root = await makeMinimalVault(t, base, "local");
   const localNote = newKnowledgeId();
   await seedVault(root, [note(localNote, "Motor Imagery Decoding", "# Definition\n\nStill here.\n")]);
   const good = await createQueryContainer({ id: "local", label: "local", root, origin: "local" });
-  const broken: LibraryRef = {
+  const broken = await createQueryContainer({
     id: "broken",
     label: "broken",
-    root: join(root, "not-mounted"),
+    root: await makeMinimalVault(t, base, "broken"),
     origin: "linked",
-  };
+  });
   const failing = { async retrieve() { throw new Error("nope"); } };
   const service = new FederatedQueryService({
-    containers: [good, { ref: broken, vault: good.vault, indexStatus: "ready", retrieval: failing }],
+    containers: [good, { ...broken, retrieval: failing }],
     issues: [],
     fusion: createLibraryFusion("global-rrf"),
     context: new ContextBuilder(new FederatedEntityResolver(new Map([["local", good.vault]]))),
@@ -127,7 +127,9 @@ test("one library throwing does not take the answer with it", async (t) => {
   assert.equal(result.reports.find((report) => report.library.id === "broken")?.status, "failed");
   assert.match(result.reports.find((report) => report.library.id === "broken")?.detail ?? "", /nope/);
   assert.equal(result.reports.find((report) => report.library.id === "local")?.status, "ok");
-  assert.ok(result.hits.some((hit) => hit.id === localNote));
+  assert.equal(result.hits[0]?.id, localNote);
+  assert.deepEqual(result.hits[0]?.retrievedBy, ["bm25", "wiki"]);
+  assert.equal(result.hits[0]?.fusionScore, 1 / 61);
   assert.doesNotMatch(result.context.text, /^Libraries:/m);
 });
 
@@ -195,7 +197,7 @@ test("the context stays inside its character budget and says what it dropped", a
     { path: knowledgePath("concept", first, "first"), content: knowledgeMarkdown({ id: first, type: "concept", title: "First Long Note", summary: "First.", sourceRefs: [], body: `# Definition\n\n${"a".repeat(40)}\n` }) },
     { path: knowledgePath("concept", second, "second"), content: knowledgeMarkdown({ id: second, type: "concept", title: "Second Long Note", summary: "Second.", sourceRefs: [], body: `# Definition\n\n${"b".repeat(40)}\n` }) },
   ]);
-  const builder = new ContextBuilder(new VaultEntityResolver("local", new MarkdownVault(root)), {
+  const builder = new ContextBuilder(new VaultEntityResolver("local", publishedVault(new MarkdownVault(root))), {
     maxBodyChars: 10,
     totalChars: 15,
   });
@@ -282,4 +284,19 @@ test("wiki_search uses only the explicitly named vault_label", async (t) => {
   const alphaDetails = alphaOutcome.details as { hits: RetrievalHit[] };
   assert.ok(alphaDetails.hits.some((hit) => hit.id === alphaNote));
   assert.ok(alphaDetails.hits.every((hit) => hit.library === "alpha"));
+});
+
+test("context reports each missing library and entity pair once in hit order", async t => {
+  const root = await makeMinimalVault(t, await makeHome(t), "vault");
+  const id = newKnowledgeId();
+  await seedVault(root, [note(id, "Available", "Text")], { index: false });
+  const vault = publishedVault(new MarkdownVault(root));
+  const builder = new ContextBuilder(new FederatedEntityResolver(new Map([["local", vault]])));
+  const hit: RetrievalHit = { library: "local", entityType: "knowledge", id, rank: 1, retrievedBy: ["wiki"] };
+  const unmounted = { ...hit, library: "absent" };
+  const deleted = { ...hit, id: newKnowledgeId() };
+  const result = await builder.build("test", [unmounted, hit, deleted, deleted, unmounted]);
+  assert.deepEqual(result.used, [hit]);
+  assert.deepEqual(result.missing, [unmounted, deleted]);
+  assert.deepEqual(result.truncated, []);
 });

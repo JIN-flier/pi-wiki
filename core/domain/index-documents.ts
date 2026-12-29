@@ -23,12 +23,12 @@ export function indexDocuments(snapshot: { sources: SourceEntity[]; knowledge: K
       id: source.id,
       entityType: "source",
       path: source.path,
-      title: source.frontmatter.title ?? source.id,
+      title: source.frontmatter.title,
       tags: source.frontmatter.tags ?? [],
       aliases: source.frontmatter.authors ?? [],
       summary: sectionText(source.body, "Summary"),
       body: source.body.slice(0, MAX_BODY),
-      updatedAt: source.frontmatter.ingested_at ?? "",
+      updatedAt: source.frontmatter.ingested_at,
     });
   }
   for (const note of snapshot.knowledge) {
@@ -36,12 +36,12 @@ export function indexDocuments(snapshot: { sources: SourceEntity[]; knowledge: K
       id: note.id,
       entityType: "knowledge",
       path: note.path,
-      title: note.frontmatter.title ?? note.id,
+      title: note.frontmatter.title,
       tags: note.frontmatter.tags ?? [],
       aliases: note.frontmatter.aliases ?? [],
-      summary: note.frontmatter.summary ?? "",
+      summary: note.frontmatter.summary,
       body: note.body.slice(0, MAX_BODY),
-      updatedAt: note.frontmatter.updated_at ?? "",
+      updatedAt: note.frontmatter.updated_at,
     });
   }
   return documents;

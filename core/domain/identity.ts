@@ -68,10 +68,6 @@ export function isSafeRelativePath(value: string): boolean {
   return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
-export function normalizeRelativePath(value: string): string {
-  return value.replace(/^\.\//, "").replace(/\/+$/, "");
-}
-
 /*
  * Path conventions. One place decides where an entity lives, so the vault
  * adapter, the staging workspace and lint cannot drift apart.
@@ -108,11 +104,7 @@ export function sourceOriginalPath(id: EntityId, originalFile: string, slug = ""
 
 export const SLUG_MAX_CHARS = 60;
 
-/**
- * Readable half of a display name: ASCII lowercase words joined by `-`.
- * A title with no Latin letters yields "" on purpose, so the caller has to
- * supply one instead of silently shipping an unreadable name.
- */
+/** Normalize existing names as well as new ones. Older vaults may have numeric slugs. */
 export function slugify(title: string): string {
   const folded = title
     .normalize("NFKD")
@@ -123,6 +115,10 @@ export function slugify(title: string): string {
   const cut = words.slice(0, SLUG_MAX_CHARS);
   const boundary = cut.lastIndexOf("-");
   return (boundary > 0 ? cut.slice(0, boundary) : cut).replace(/-+$/, "");
+}
+
+export function hasReadableSlug(normalized: string): boolean {
+  return /[a-z]/.test(normalized);
 }
 
 /** The last hex field of an id: 12 chars for uuidv7, unique within the vault. */
@@ -160,9 +156,8 @@ export function parseEntityStem(stem: string): EntityStem | null {
 }
 
 /** True when `stem` is a display name this id is allowed to own. */
-export function stemBelongsToId(stem: string, id: EntityId, prefix: EntityPrefix): boolean {
-  const parsed = parseEntityStem(stem);
-  return parsed !== null && parsed.prefix === prefix && parsed.tail === entityTail(id);
+export function stemBelongsToId(stem: EntityStem | null, id: EntityId, prefix: EntityPrefix): boolean {
+  return stem?.prefix === prefix && stem.tail === entityTail(id);
 }
 
 export function knowledgePath(type: KnowledgeType, id: EntityId, slug = ""): string {

@@ -274,7 +274,6 @@ test("the copy is ingestible and passes vault lint through Core", async (t) => {
   assert.equal(lint.ok, true, JSON.stringify(lint.errors));
 
   const services = await createServices({ root: dir });
-  t.after(() => services.close());
   await writeFile(join(dir, "inbox", "first.md"), "# First document\n\nBody about the new vault.\n", "utf8");
   const prepared = await services.ingestService.prepareNext();
   if (prepared.kind !== "prepared") throw new Error("prepareNext found nothing to ingest");

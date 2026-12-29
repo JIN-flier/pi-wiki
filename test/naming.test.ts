@@ -31,7 +31,8 @@ test("slugify keeps lowercase ASCII words and drops everything else", () => {
   assert.equal(slugify("  ERD/ERS  "), "erd-ers");
   assert.equal(slugify("Welch PSD band features"), "welch-psd-band-features");
   assert.equal(slugify("Café résumé"), "cafe-resume", "accents fold to their base letter");
-  assert.equal(slugify("脑机接口"), "", "a title with no Latin letters has no readable form");
+  assert.equal(slugify("脑机接口"), "");
+  assert.equal(slugify("脑机接口 2026"), "2026", "normalization preserves legacy numeric slugs");
   assert.equal(slugify("BCI 脑机接口"), "bci", "mixed titles keep the Latin half");
 });
 
@@ -51,15 +52,16 @@ test("a stem parses back to its prefix, slug and tail", () => {
   const stem = entityStem("kn", id, "motor imagery");
   const parsed = parseEntityStem(stem);
   assert.deepEqual(parsed, { prefix: "kn", slug: "motor-imagery", tail: entityTail(id) });
-  assert.equal(stemBelongsToId(stem, id, "kn"), true);
-  assert.equal(stemBelongsToId(stem, id, "src"), false);
-  assert.equal(stemBelongsToId(stem, newKnowledgeId(), "kn"), false);
+  assert.equal(stemBelongsToId(parsed, id, "kn"), true);
+  assert.equal(stemBelongsToId(parsed, id, "src"), false);
+  assert.equal(stemBelongsToId(parsed, newKnowledgeId(), "kn"), false);
 });
 
 test("a full id alone is not a valid stem", () => {
   const id = newKnowledgeId();
-  assert.equal(parseEntityStem(id), null);
-  assert.equal(stemBelongsToId(id, id, "kn"), false);
+  const parsed = parseEntityStem(id);
+  assert.equal(parsed, null);
+  assert.equal(stemBelongsToId(parsed, id, "kn"), false);
 });
 
 test("a readable name never reaches the 255-byte component limit", () => {
@@ -122,7 +124,7 @@ test("source notes keep the original next to a readable note name", () => {
   const path = sourceDocPath(id, "optimal channel selection");
   const stem = (path.split("/").pop() ?? "").replace(/\.md$/, "");
   assert.equal(path, `sources/${stem}/${stem}.md`);
-  assert.equal(stemBelongsToId(stem, id, "src"), true);
+  assert.equal(stemBelongsToId(parseEntityStem(stem), id, "src"), true);
 });
 
 test("a real vault on disk matches the contract", (t) => {
@@ -147,7 +149,7 @@ test("a real vault on disk matches the contract", (t) => {
       assert.ok(parsed, `${dir}/${name} does not parse`);
       assert.ok(parsed.slug, `${dir}/${name} has no readable slug`);
       assert.equal(
-        stemBelongsToId(stem, id, "kn"),
+        stemBelongsToId(parsed, id, "kn"),
         true,
         `${dir}/${name} does not belong to ${id}`,
       );

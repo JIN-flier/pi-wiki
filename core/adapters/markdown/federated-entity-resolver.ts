@@ -1,12 +1,5 @@
-/**
- * Resolve hits against whichever library produced them.
- *
- * One snapshot per vault, not one per hit, and a hit whose library is not
- * mounted is reported missing instead of guessed at, so a stale index in one
- * vault can never make another vault's note answer for it.
- */
 import type { RetrievalHit } from "../../domain/retrieval.ts";
-import type { EntityResolution, EntityResolver, ResolvedEntity } from "../../ports/entity-resolver.ts";
+import type { EntityResolver, ResolvedEntity } from "../../ports/entity-resolver.ts";
 import type { VaultReader } from "../../ports/vault-repository.ts";
 import { VaultEntityResolver } from "./vault-entity-resolver.ts";
 
@@ -17,7 +10,7 @@ export class FederatedEntityResolver implements EntityResolver {
     this.vaults = vaults;
   }
 
-  async resolve(hits: RetrievalHit[]): Promise<EntityResolution> {
+  async resolve(hits: RetrievalHit[]): Promise<ResolvedEntity[]> {
     const byLibrary = new Map<string, RetrievalHit[]>();
     for (const hit of hits) {
       const group = byLibrary.get(hit.library);
@@ -26,19 +19,13 @@ export class FederatedEntityResolver implements EntityResolver {
     }
 
     const parts = await Promise.all(
-      [...byLibrary].map(async ([library, group]) => {
+      [...byLibrary].map(([library, group]) => {
         const vault = this.vaults.get(library);
-        if (!vault) return { resolved: [], missing: group };
+        if (!vault) return [];
         return new VaultEntityResolver(library, vault).resolve(group);
       }),
     );
 
-    const resolved: ResolvedEntity[] = [];
-    const missing: RetrievalHit[] = [];
-    for (const part of parts) {
-      resolved.push(...part.resolved);
-      missing.push(...part.missing);
-    }
-    return { resolved, missing };
+    return parts.flat();
   }
 }

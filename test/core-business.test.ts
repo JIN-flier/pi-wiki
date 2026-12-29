@@ -328,7 +328,6 @@ test("read-only Core operations do not repair content, recover journals or rebui
   const stuck = await services.ingestService.commit(run.run_id);
   services.manifest.save = save;
   assert.equal(stuck.ok, false);
-  services.close();
   const journalDir = join(vault, ".wiki", "transactions", run.run_id);
   assert.equal(existsSync(join(journalDir, "journal.json")), true);
   const before = await readFile(join(journalDir, "journal.json"), "utf8");

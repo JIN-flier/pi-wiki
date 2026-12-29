@@ -26,7 +26,6 @@ test("a copied template is a working vault: lint passes and an ingest commits", 
   assert.deepEqual((await readdir(target)).sort(), [".gitignore", ".obsidian", ".wiki", "inbox", "index.md", "maps", "sources", "wiki"]);
 
   const services = await createServices({ root: target });
-  t.after(() => services.close());
 
   const lintBefore = await services.lintService.lint({ scope: "vault" });
   assert.equal(lintBefore.ok, true, JSON.stringify(lintBefore.errors));

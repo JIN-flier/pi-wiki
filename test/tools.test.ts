@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { writeTools } from "../mcp/tools/write.ts";
 import { createWikiCore } from "../core/application/core.ts";
 import { registerIngestCommand } from "../commands/wiki-ingest.ts";
 import { registerQueryCommand } from "../commands/wiki-query.ts";
@@ -241,4 +242,16 @@ test("run-scoped tools reject a missing run_id instead of guessing the newest ru
         ?.execute("1", { vault_label: LABEL }, undefined, undefined, toolContext(world.project)),
     /run_id/i,
   );
+});
+
+test("Pi and MCP reject numeric slugs before allocating a knowledge ID", async t => {
+  const { core, project, root, tools } = await setup(t);
+  await writeFile(join(root, "inbox", "paper.txt"), "paper");
+  const run = await core.prepareNext({ vault_label: LABEL });
+  assert.equal(run.kind, "prepared");
+  const input = { vault_label: LABEL, run_id: run.run_id, type: "concept", slug: "2026" };
+  const pi = tools.get("wiki_allocate_id")!;
+  const mcp = writeTools(core).find(tool => tool.name === "wiki_write_allocate_id")!;
+  await assert.rejects(pi.execute("id", input, undefined, undefined, toolContext(project)), { code: "INVALID_INPUT" });
+  await assert.rejects(mcp.run(input), { code: "INVALID_INPUT" });
 });

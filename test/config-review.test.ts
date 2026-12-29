@@ -47,7 +47,7 @@ test("invalid configuration stops writes before creating the index", async (t) =
   ];
   for (const [yaml, diagnostic] of cases) {
     await writeFile(file, yaml);
-    await assert.rejects(async () => (await createServices({ root })).close(), (error) => {
+    await assert.rejects(createServices({ root }), (error) => {
       assert.ok(error instanceof Error && error.message.includes(file));
       assert.match(error.message, diagnostic);
       return true;
@@ -65,7 +65,6 @@ test("partial configs can relocate staging and transactions with the fixed index
   await mkdir(join(root, "inbox"));
   await writeFile(join(root, "inbox/sample.txt"), "sample");
   const services = await createServices({ root });
-  t.after(() => services.close());
   const run = await services.ingestService.prepareNext();
   assert.equal(run.kind, "prepared");
   assert.ok(existsSync(join(root, ".wiki/drafts", `ingest-${run.run_id}`, "state.json")));

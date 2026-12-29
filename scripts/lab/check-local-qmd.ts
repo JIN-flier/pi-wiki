@@ -27,31 +27,27 @@ try {
   await writeFile(join(vault.root, ".wiki/config.yaml"),
     "retrieval: { retrievers: { vector: { mode: local, profile: smoke, top_k: 2 } } }\n");
   const service = await createServices({ root: vault.root });
-  try {
-    await seedVault(vault.root, cases.map(({ id, title, body }) => ({
-      path: knowledgePath("concept", id),
-      content: knowledgeMarkdown({ id, title, type: "concept", summary: title, body, sourceRefs: [] })
-        .replace("tags:\n  - test", "tags: []"),
-    })), { index: false });
-    const status = await service.indexService.rebuild();
-    assert.equal(status.vectorError, undefined);
-    assert.equal(status.documents, cases.length);
-    let first = 0;
-    for (const { id, query } of cases) {
-      const result = await vault.search(query);
-      assert.equal(result.reports[0]?.status, "ok");
-      const hits = result.hits.map(h => ({ id: h.id, rank: h.rank, via: h.retrievedBy, score: h.score }));
-      const citations = result.context.used.map(h => h.id);
-      console.log(JSON.stringify({ query, expected: id, hits, citations }));
-      assert.deepEqual(hits.find(h => h.id === id)?.via, ["vector"]);
-      assert.ok(citations.includes(id));
-      if (hits[0]?.id === id && citations[0] === id) first++;
-    }
-    console.log("Target ranked first", first, "of", cases.length);
-    assert.equal(first, cases.length, "Both directions should rank the target first");
-  } finally {
-    service.close();
+  await seedVault(vault.root, cases.map(({ id, title, body }) => ({
+    path: knowledgePath("concept", id),
+    content: knowledgeMarkdown({ id, title, type: "concept", summary: title, body, sourceRefs: [] })
+      .replace("tags:\n  - test", "tags: []"),
+  })), { index: false });
+  const status = await service.indexService.rebuild();
+  assert.equal(status.vectorError, undefined);
+  assert.equal(status.documents, cases.length);
+  let first = 0;
+  for (const { id, query } of cases) {
+    const result = await vault.search(query);
+    assert.equal(result.reports[0]?.status, "ok");
+    const hits = result.hits.map(h => ({ id: h.id, rank: h.rank, via: h.retrievedBy, score: h.score }));
+    const citations = result.context.used.map(h => h.id);
+    console.log(JSON.stringify({ query, expected: id, hits, citations }));
+    assert.deepEqual(hits.find(h => h.id === id)?.via, ["vector"]);
+    assert.ok(citations.includes(id));
+    if (hits[0]?.id === id && citations[0] === id) first++;
   }
+  console.log("Target ranked first", first, "of", cases.length);
+  assert.equal(first, cases.length, "Both directions should rank the target first");
 } finally {
   await vault.cleanup();
 }

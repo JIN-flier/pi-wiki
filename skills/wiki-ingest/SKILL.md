@@ -48,8 +48,9 @@ and [Index](references/index-template.md).
    }
    ```
 
-   For source or knowledge titles without Latin letters, supply an English
-   `slug` such as `motor imagery decoding`. The first write fixes the path.
+   If the normalized source or knowledge title has no ASCII letter, supply
+   an English `slug` in this call. For `脑机接口 2026`, use `bci-2026`.
+   Digits alone are invalid. The first write fixes the path.
 5. **Navigation.** Update `index.md` (`kind: index`) or a map (`kind: map`,
    `target: AI`) only when the new knowledge belongs in a section that exists or
    clearly should. Do not invent a map per note.

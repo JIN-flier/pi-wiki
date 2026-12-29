@@ -1,6 +1,6 @@
 import { documentKind, isSafeRelativePath, MAP_LIST_PATH } from "../domain/identity.ts";
 import { isPublishedNavigation } from "../domain/vault-layout.ts";
-import { renderMarkdown } from "../adapters/validation/frontmatter.ts";
+import { asStringArray, renderMarkdown } from "../adapters/validation/frontmatter.ts";
 import { WikiError } from "../domain/errors.ts";
 import type { SourceEntity } from "../domain/source.ts";
 import type { KnowledgeEntity } from "../domain/knowledge.ts";
@@ -12,16 +12,57 @@ export function renderReadEntity(entity: ReadEntity): string {
   return "frontmatter" in entity ? renderMarkdown({ ...entity.frontmatter }, entity.body) : entity.body;
 }
 
-function publishedEntities({ sources, knowledge }: VaultSnapshot) {
+function publishedDocuments({ sources, knowledge }: VaultSnapshot) {
   return {
     sources: sources.filter((entry) => entry.frontmatter.status === "published"),
     knowledge: knowledge.filter((entry) => entry.frontmatter.status === "published"),
   };
 }
 
-/** Keep linked lint's reference targets and diagnostics within the same view as read. */
+function hasStringFields<K extends string>(fm: Record<string, unknown>, ...keys: K[]): fm is typeof fm & Record<K, string> {
+  return keys.every(key => typeof fm[key] === "string");
+}
+
+function sharedFields({ tags, schema_version }: Record<string, unknown>) {
+  return {
+    status: "published" as const,
+    tags: asStringArray(tags),
+    schema_version: typeof schema_version === "number" ? schema_version : undefined,
+  };
+}
+
+function publishedEntities(snapshot: VaultSnapshot) {
+  const docs = publishedDocuments(snapshot);
+  const sources: SourceEntity[] = [];
+  const knowledge: KnowledgeEntity[] = [];
+  for (const { id, path, body, originalPath, frontmatter: fm } of docs.sources) {
+    if (fm.type !== "source" || !hasStringFields(fm, "title", "original_file", "sha256", "ingested_at")) continue;
+    sources.push({
+      id, path, body, originalPath,
+      frontmatter: {
+        ...fm, ...sharedFields(fm), id, type: "source",
+        authors: asStringArray(fm.authors),
+        published_at: typeof fm.published_at === "string" ? fm.published_at : undefined,
+      },
+    });
+  }
+  for (const { id, type, path, body, frontmatter: fm } of docs.knowledge) {
+    if (!hasStringFields(fm, "title", "summary", "created_at", "updated_at")) continue;
+    knowledge.push({
+      id, path, body,
+      frontmatter: {
+        ...fm, ...sharedFields(fm), id, type,
+        aliases: asStringArray(fm.aliases),
+        related: asStringArray(fm.related), source_refs: asStringArray(fm.source_refs),
+      },
+    });
+  }
+  return { sources, knowledge };
+}
+
+/** Linked lint needs raw fields, including invalid ones, but only from published documents. */
 export function publishedSnapshot(snapshot: VaultSnapshot): VaultSnapshot {
-  const { sources, knowledge } = publishedEntities(snapshot);
+  const { sources, knowledge } = publishedDocuments(snapshot);
   const paths = new Set([...sources, ...knowledge].map((entry) => entry.path));
   const documents = new Map([...snapshot.documents].filter(([path, doc]) => {
     const kind = documentKind(path);

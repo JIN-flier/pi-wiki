@@ -1,12 +1,4 @@
-/**
- * Retrieval orchestration: run the enabled retrievers in parallel and fuse
- * once. Every hit already carries the library its retriever belongs to, so this
- * class never re-labelled a hit and never guesses which vault it came from.
- *
- * It stops at the hit list. Turning hits into prose is the context builder's
- * job, and fusing several libraries is the federated service's job, so this
- * class only ever knows about one vault's retrievers.
- */
+import { messageOf } from "../domain/errors.ts";
 import { DEFAULT_FUSED_TOP_K, type RetrievalHit } from "../domain/retrieval.ts";
 import type { FusionStrategy } from "../ports/fusion-strategy.ts";
 import type { Retriever } from "../ports/retriever.ts";
@@ -71,8 +63,4 @@ export class RetrievalService {
     });
     return { status: failures.length > 0 ? "degraded" : "ok", hits, failures };
   }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

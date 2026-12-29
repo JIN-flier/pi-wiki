@@ -205,3 +205,58 @@ test("stale BM25 hits cannot reveal a draft through Core search", async (t) => {
   await pi("wiki_index", { vault_label: "test", action: "rebuild" }, world.project);
   assert.doesNotMatch(JSON.stringify(await search()), /Narwhal/);
 });
+
+test("a malformed relation cannot take down federated search or hide lint errors", async t => {
+  const other = await makeMinimalVault(t, await makeHome(t), "other");
+  const { root, core, project } = await setup(t, { other });
+  const good = note("Narwhal");
+  const edited = note("Narwhal");
+  edited.content = edited.content.replace("related: []", "related: broken\ncustom: preserved\nschema_version: 2")
+    .replace("aliases: []", "aliases: [whale, 42]")
+    .replace("  - test", "  - ocean\n  - 42");
+  await seedVault(root, [good], { index: false });
+  await seedVault(other, [edited], { index: false });
+  const before = await Promise.all([hashTree(root), hashTree(other)]);
+  const result = await core.search({ project: { root: project }, query: "Narwhal" });
+  assert.deepEqual(result.context.used.map(hit => hit.id).sort(), [good.id, edited.id].sort());
+  const { entity } = await core.read({ vault_label: "other", id: edited.id });
+  assert.ok("frontmatter" in entity);
+  assert.ok(entity.frontmatter.type !== "source");
+  assert.deepEqual(entity.frontmatter.aliases, ["whale"]);
+  assert.equal(entity.frontmatter.related, undefined);
+  assert.equal(entity.frontmatter.schema_version, 2);
+  assert.deepEqual(entity.frontmatter.tags, ["ocean"]);
+  assert.equal(Reflect.get(entity.frontmatter, "custom"), "preserved");
+  const report = await core.lint({ vault_label: "other", scope: "vault", project: { root: project } });
+  for (const field of ["aliases", "tags", "related"]) {
+    assert.ok(report.errors.some(issue => issue.code === "FIELD_TYPE" && issue.field === field));
+  }
+  assert.deepEqual(await Promise.all([hashTree(root), hashTree(other)]), before);
+});
+
+test("indexing ignores invalid titles and tolerates malformed source authors", async t => {
+  const { root, core } = await setup(t);
+  const bad = note("Broken");
+  const id = newSourceId();
+  const source = sourceMarkdown({ id, title: "Narwhal", originalFile: "paper.md", sha256: "a".repeat(64) })
+    .replace("authors:\n  - Test Author", "authors: {name: Someone}")
+    .replace("published_at: 2026-01-02", "published_at: 2026\nschema_version: invalid\ncustom: preserved");
+  await seedVault(root, [
+    { path: bad.path, content: bad.content.replace('title: "Broken"', "title: 123") },
+    { path: sourceDocPath(id, "narwhal"), content: source },
+  ]);
+  await assert.rejects(core.read({ vault_label: "test", id: bad.id }), { code: "NOT_FOUND" });
+  const { entity } = await core.read({ vault_label: "test", id });
+  assert.ok("frontmatter" in entity && entity.frontmatter.type === "source");
+  assert.equal(entity.frontmatter.authors, undefined);
+  assert.equal(entity.frontmatter.published_at, undefined);
+  assert.equal(entity.frontmatter.schema_version, undefined);
+  assert.equal(Reflect.get(entity.frontmatter, "custom"), "preserved");
+  assert.deepEqual(entity.frontmatter.tags, ["test"]);
+  const result = await core.search({ vault_label: "test", query: "Narwhal" });
+  assert.deepEqual(result.context.used.map(hit => hit.id), [id]);
+  const report = await core.lint({ vault_label: "test", scope: "vault" });
+  for (const field of ["title", "authors", "published_at", "schema_version"]) {
+    assert.ok(report.errors.some(issue => issue.code === "FIELD_TYPE" && issue.field === field));
+  }
+});

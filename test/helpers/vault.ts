@@ -37,7 +37,6 @@ export async function makeVault(): Promise<TestVault> {
       return path;
     },
     async cleanup() {
-      services.close();
       core.close();
       await rm(home, { recursive: true, force: true });
     },
@@ -63,11 +62,7 @@ export async function seedVault(
   }
   if (options.index === false) return;
   const services = await createServices({ root });
-  try {
-    await services.indexService.rebuild();
-  } finally {
-    services.close();
-  }
+  await services.indexService.rebuild();
 }
 
 /**

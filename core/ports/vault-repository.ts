@@ -5,7 +5,7 @@
  * one target at a time through a temporary file plus rename, so an interrupted
  * publish leaves either the old file or the new one, never a half-written one.
  */
-import type { KnowledgeEntity } from "../domain/knowledge.ts";
+import type { KnowledgeEntity, KnowledgeType } from "../domain/knowledge.ts";
 import type { SourceEntity } from "../domain/source.ts";
 
 export interface VaultDocument {
@@ -28,8 +28,9 @@ export interface MapEntity {
 
 export interface VaultSnapshot {
   root: string;
-  sources: SourceEntity[];
-  knowledge: KnowledgeEntity[];
+  // Keep identifiable files even when lint rejects fields used by search.
+  sources: Array<VaultDocument & { id: string; originalPath: string }>;
+  knowledge: Array<VaultDocument & { id: string; type: KnowledgeType }>;
   maps: MapEntity[];
   /** Every Markdown document in the vault, keyed by vault-relative path. */
   documents: Map<string, VaultDocument>;
@@ -48,19 +49,18 @@ export interface PublishOptions {
 }
 
 export interface VaultReader {
-  snapshot(): Promise<Pick<VaultSnapshot, "sources" | "knowledge">>;
+  snapshot(): Promise<{ sources: SourceEntity[]; knowledge: KnowledgeEntity[] }>;
 }
 
 export interface PublishedReader extends VaultReader {
   readNavigation(path: string): Promise<string | null>;
 }
 
-export interface VaultRepository extends PublishedReader {
+export interface VaultRepository {
+  readNavigation(path: string): Promise<string | null>;
   readonly root: string;
   /** Absolute path for a vault-relative path. Throws on unsafe input. */
   absolute(relPath: string): string;
-  /** Vault-relative path when inside the vault, otherwise the absolute input. */
-  toRelative(pathOrRelative: string): string;
   snapshot(): Promise<VaultSnapshot>;
   read(relPath: string): Promise<VaultDocument | null>;
   digest(relPath: string): Promise<string | null>;

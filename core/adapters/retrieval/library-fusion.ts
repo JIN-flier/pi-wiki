@@ -1,18 +1,3 @@
-/**
- * Cross-vault fusion.
- *
- * Two shipped strategies. `global-rrf` ranks every library's hits on one scale
- * and lets a large library drown the others; `normalized-score` compares BM25
- * magnitudes instead of ranks. A question only one small vault can answer is
- * the case that separates them.
- *
- * A third candidate reserved a fixed number of slots per library first. It
- * measured row for row identical to `global-rrf` on the bench, because RRF
- * already interleaves by rank, and no longer exists.
- *
- * Both share one duplicate rule, so a subject held by several libraries costs
- * one slot instead of one slot each.
- */
 import { DEFAULT_RRF_K as RRF_K, hitKey, type RetrievalHit } from "../../domain/retrieval.ts";
 import type {
   LibraryFusion,
@@ -22,7 +7,6 @@ import type {
 } from "../../ports/library-fusion.ts";
 import { RrfFusion } from "./rrf-fusion.ts";
 
-/** One ranking over every library's list. Cheapest, and the most skewed. */
 export class GlobalRrfFusion implements LibraryFusion {
   merge(lists: LibraryList[], options: LibraryFusionOptions): RetrievalHit[] {
     return new RrfFusion(RRF_K).fuse(

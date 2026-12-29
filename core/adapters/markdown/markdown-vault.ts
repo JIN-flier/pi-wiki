@@ -7,12 +7,10 @@
  */
 import { constants } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { isPublishedNavigation, VAULT_SCAN_DIRS } from "../../domain/vault-layout.ts";
 import { INDEX_DOC_PATH, VAULT_DIRS, MAP_LIST_PATH, documentKind, isSourceNotePath, isKnowledgeId, isSafeRelativePath, isSourceId } from "../../domain/identity.ts";
-import type { KnowledgeEntity, KnowledgeFrontmatter, KnowledgeType } from "../../domain/knowledge.ts";
 import { isKnowledgeType } from "../../domain/knowledge.ts";
-import type { SourceEntity, SourceFrontmatter } from "../../domain/source.ts";
 import type {
   MapEntity,
   PublishOptions,
@@ -39,12 +37,6 @@ export class MarkdownVault implements VaultRepository {
     // Reject symbolic links in any existing segment below the vault root, so
     // a managed content write or read cannot escape the vault.
     return assertConfinedAbsoluteSync(this.root, join(this.root, relPath));
-  }
-
-  toRelative(pathOrRelative: string): string {
-    const absolute = isAbsolute(pathOrRelative) ? pathOrRelative : resolve(this.root, pathOrRelative);
-    const rel = relative(this.root, absolute);
-    return isSafeRelativePath(rel) ? rel : absolute;
   }
 
   async read(relPath: string): Promise<VaultDocument | null> {
@@ -120,19 +112,20 @@ export class MarkdownVault implements VaultRepository {
     const indexDoc = await this.read(INDEX_DOC_PATH);
     if (indexDoc) documents.set(INDEX_DOC_PATH, indexDoc);
 
-    const sources: SourceEntity[] = [];
-    const knowledge: KnowledgeEntity[] = [];
+    const sources: VaultSnapshot["sources"] = [];
+    const knowledge: VaultSnapshot["knowledge"] = [];
     const maps: MapEntity[] = [];
 
     for (const doc of documents.values()) {
       if (doc.parseError) continue;
       const kind = documentKind(doc.path);
-      if (kind === "source") {
-        const partial = asPartialSource(doc);
-        if (partial) sources.push(partial);
-      } else if (kind === "knowledge") {
-        const partial = asPartialKnowledge(doc);
-        if (partial) knowledge.push(partial);
+      const { id, type, original_file } = doc.frontmatter;
+      if (kind === "source" && typeof id === "string" && isSourceId(id)) {
+        const dir = doc.path.split("/").slice(0, 2).join("/");
+        const originalPath = typeof original_file === "string" ? `${dir}/${original_file}` : dir;
+        sources.push({ ...doc, id, originalPath });
+      } else if (kind === "knowledge" && typeof id === "string" && isKnowledgeId(id) && isKnowledgeType(type)) {
+        knowledge.push({ ...doc, id, type });
       } else if (kind === "map") {
         maps.push(asMap(doc));
       }
@@ -221,38 +214,6 @@ function toDocument(relPath: string, text: string): VaultDocument {
 
 function toPosix(path: string): string {
   return path.split("\\").join("/");
-}
-
-function asPartialSource(doc: VaultDocument): SourceEntity | null {
-  const id = doc.frontmatter.id;
-  if (typeof id !== "string" || !isSourceId(id)) return null;
-  const originalFile = doc.frontmatter.original_file;
-  // The note's own directory names its stem; the id no longer rebuilds it.
-  const dir = doc.path.split("/").slice(0, 2).join("/");
-  const originalPath = typeof originalFile === "string" ? `${dir}/${originalFile}` : dir;
-  return {
-    id,
-    path: doc.path,
-    frontmatter: doc.frontmatter as unknown as SourceFrontmatter,
-    body: doc.body,
-    originalPath,
-  };
-}
-
-function asPartialKnowledge(doc: VaultDocument): KnowledgeEntity | null {
-  const id = doc.frontmatter.id;
-  if (typeof id !== "string" || !isKnowledgeId(id)) return null;
-  const type = doc.frontmatter.type;
-  if (!isKnowledgeType(type)) return null;
-  const entity: KnowledgeEntity = {
-    id,
-    path: doc.path,
-    frontmatter: doc.frontmatter as unknown as KnowledgeFrontmatter,
-    body: doc.body,
-  };
-  // Type is also encoded in the directory; callers rely on one of them only.
-  (entity.frontmatter as { type: KnowledgeType }).type = type;
-  return entity;
 }
 
 function asMap(doc: VaultDocument): MapEntity {

@@ -15,7 +15,6 @@ async function prepare(t: TestContext, keep = false) {
   const config = `paths:\n  transactions: .wiki/history\ningest:\n  keep_transactions: ${keep}\n`;
   await writeFile(join(root, ".wiki/config.yaml"), config);
   const services = await createServices({ root });
-  t.after(() => services.close());
   const ingest = services.ingestService;
   const inbox = await vault.writeInbox("paper.txt", input);
   const run = await ingest.prepareNext();
@@ -228,17 +227,13 @@ for (const keep of [true, false]) {
       assert.equal(await readFile(original, "utf8"), input);
       assert.equal((await ingest.status(id)).status, "index_pending");
       const reopened = await createServices({ root });
-      try {
-        assert.deepEqual((await reopened.ingestService.recover()).index_retried, [id]);
-        const query = await search("Narwhal");
-        assert.ok(query.hits.some(hit => hit.retrievedBy.includes("bm25")));
-        assert.deepEqual(await reopened.listRuns(), []);
-        assert.equal(Boolean(await reopened.journal.read(id)), keep);
-        assert.deepEqual((await reopened.ingestService.recover()).index_retried, []);
-        assert.equal((await reopened.lintService.lint({ scope: "vault" })).ok, true);
-      } finally {
-        reopened.close();
-      }
+      assert.deepEqual((await reopened.ingestService.recover()).index_retried, [id]);
+      const query = await search("Narwhal");
+      assert.ok(query.hits.some(hit => hit.retrievedBy.includes("bm25")));
+      assert.deepEqual(await reopened.listRuns(), []);
+      assert.equal(Boolean(await reopened.journal.read(id)), keep);
+      assert.deepEqual((await reopened.ingestService.recover()).index_retried, []);
+      assert.equal((await reopened.lintService.lint({ scope: "vault" })).ok, true);
     });
   }
 }

@@ -4,6 +4,7 @@
  * Each library is asked in parallel and reports for itself, so one missing
  * index or one throwing retriever degrades one library instead of the answer.
  */
+import { messageOf } from "../domain/errors.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { VaultReader } from "../ports/vault-repository.ts";
 import type { BuiltContext, ContextBuilder } from "./context-builder.ts";
@@ -93,7 +94,11 @@ export class FederatedQueryService {
       });
     });
 
-    const hits = dedupeAcrossLibraries(fusion.merge(lists, { topK }), duplicatePolicy);
+    // Use the opened vault count so a retriever failure cannot change the scoring scale.
+    const ranked = containers.length === 1
+      ? (lists[0]?.hits ?? []).slice(0, topK)
+      : fusion.merge(lists, { topK });
+    const hits = dedupeAcrossLibraries(ranked, duplicatePolicy);
     // A library that failed produced nothing to cite, so it does not turn the
     // answer into a multi-library citation style on its own.
     const answered = reports.filter((report) => report.status !== "failed");
@@ -150,8 +155,4 @@ export function reportLines(reports: LibraryReport[], issues: LibraryIssue[]): s
     ...reports.map(({ library }) => `${library.label} (${library.root}, ${library.origin})`),
     ...issues.map((issue) => `skipped: ${issue.root} — ${issue.message}`),
   ];
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

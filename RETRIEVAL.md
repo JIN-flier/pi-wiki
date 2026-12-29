@@ -91,6 +91,12 @@ rankings. BM25 and vector `top_k` limit their candidates. Wiki `top_k` caps
 the matching seed notes. The link walk follows at most two hops and returns
 up to `min(60, 3 × top_k)` nodes including seeds.
 
+With one open vault, `fusionScore` sums the contributions of matching
+retrievers using the vault's `rrf_k`. For example, two first-place matches
+with `rrf_k: 60` score `2/61`. With multiple open vaults, the final score
+uses the rank within each vault and a fixed cross-vault RRF constant of 60.
+A retriever failure does not switch the scoring rule.
+
 Each vault contributes up to its own `retrieval.fused_top_k` results. When more
 than one vault opens, the merged list defaults to 10 results. Tool `top_k` or
 Pi `--top-k` overrides both fusion limits. For each displayed ID, Core checks
