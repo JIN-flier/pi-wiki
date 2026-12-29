@@ -39,7 +39,7 @@ async function startServerProcess(
   t: TestContext,
   options: { home: string; port: number; cwd?: string; env?: NodeJS.ProcessEnv },
 ): Promise<ServerHandle> {
-  const child = spawn(process.execPath, [SERVE_HTTP], {
+  const child = spawn(process.execPath, [SERVE_HTTP, "start", "--foreground"], {
     cwd: options.cwd ?? PACKAGE_ROOT,
     env: { ...process.env, HOME: options.home, ...(options.env ?? {}) },
     stdio: ["ignore", "pipe", "pipe"],
@@ -369,7 +369,7 @@ test("Host, Origin, path and size validation reject bad requests", async (t) => 
 test("startup rejects unknown arguments and preserves invalid configuration", async (t) => {
   const home = await makeHome(t);
   const invalidFlag = startCli(home, "--unknown");
-  assert.equal(invalidFlag.status, 1);
+  assert.equal(invalidFlag.status, 2);
   assert.match(invalidFlag.stderr, /unknown argument: --unknown/);
 
   const file = join(home, ".pi", "pi-wiki.yaml");
@@ -388,7 +388,9 @@ test("startup rejects an occupied port", async (t) => {
   const port = await freePort();
   await writeRegistry(home, {}, port);
   const first = await startServerProcess(t, { home, port });
-  const occupied = startCli(home);
+  const otherHome = await makeHome(t);
+  await writeRegistry(otherHome, {}, port);
+  const occupied = startCli(otherHome);
   assert.equal(occupied.status, 1);
   assert.match(occupied.stderr, new RegExp(`port ${port} is already in use`));
   await first.stop();

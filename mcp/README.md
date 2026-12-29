@@ -19,7 +19,9 @@ read and maintain every registered vault and initialize new ones.
 
    To install a specific release, download its `pi-wiki.tgz` asset and run
    `npm install -g ./pi-wiki.tgz`. From a checkout you can run `npm ci`
-   followed by `npm run serve:http`. Leave the server running. If
+   followed by `npm run serve:http` for foreground development.
+   The installed `pi-wiki-mcp` command returns when the background server
+   is ready. You can close the terminal. If
    [`~/.pi/pi-wiki.yaml`](../README.md#global-registry-config) is missing,
    startup creates it with the following contents. Existing files are kept
    intact. Invalid configuration stops startup and reports an error.
@@ -60,6 +62,41 @@ read and maintain every registered vault and initialize new ones.
 
 Search returns context and citation IDs for one vault per call. Pass the
 label and a result's `id` to `wiki_read_get` to read the full note.
+
+## Manage the server
+
+Each user can run one server. The installed CLI and the development
+command share that instance. Stop any older foreground-only release
+with Ctrl+C before switching to this CLI.
+
+| Command | Behavior |
+| --- | --- |
+| `pi-wiki-mcp` or `pi-wiki-mcp start` | Start in the background. Print the URL and PID when ready. |
+| `pi-wiki-mcp start --port 8080` | Override the port for this launch. Leave the YAML unchanged. |
+| `pi-wiki-mcp start --foreground` | Run in this terminal. Use Ctrl+C to stop. Accepts `--port`. |
+| `pi-wiki-mcp status` | Show the live URL, PID, uptime, version, mode, configuration path, and log destination. |
+| `pi-wiki-mcp stop` | Stop accepting requests and wait for active operations to finish. |
+| `pi-wiki-mcp restart` | Read the configuration again and start in the background, even if stopped. |
+| `pi-wiki-mcp restart --port 8080` | Restart with a temporary override. |
+| `pi-wiki-mcp --help` | Show command syntax. |
+| `pi-wiki-mcp --version` | Print the installed CLI version. |
+
+Starting a running server returns its details. If you specify a different
+port, use `restart`. The CLI accepts ports 1 through 65535. Without
+`--port`, a new launch uses `server.port` or the default `43127`.
+A plain restart drops any previous override. It checks the registry and
+tests a changed port before stopping the old instance. After a port change,
+update the URL in your client.
+
+Background output goes to `~/.pi/pi-wiki-mcp/server.log`. Foreground
+output goes to the terminal. Shutdown removes `server.json` and keeps
+the log. After a crash, run `pi-wiki-mcp start` again. The CLI checks
+for a live instance and clears stale state. You can use `status` and
+`stop` even if the YAML is invalid.
+
+Commands exit with `0` on success, including repeated starts and stops.
+A service error returns `1`, invalid arguments return `2`, and `status`
+returns `3` when the service is stopped.
 
 ## Ingest and resume
 

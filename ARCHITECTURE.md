@@ -68,7 +68,7 @@ Entry points never import `create-services.ts` or storage adapters directly.
 | Area | Responsibility |
 | --- | --- |
 | [`index.ts`](index.ts), [`commands/`](commands/), [`tools/`](tools/) | Register Pi commands and tools. Commands use TypeScript because prompt templates cannot call Core. |
-| [`mcp/`](mcp/) | `serve-http.ts` and `http.ts` manage HTTP. `mcp-server.ts` and `tools/` expose the resource and tools. |
+| [`mcp/`](mcp/) | `serve-http.ts` parses commands. `daemon.ts` manages the process. `http.ts` serves HTTP. `mcp-server.ts` and `tools/` expose the resource and tools. |
 | [`scripts/`](scripts/) | Local maintenance commands and lab probes |
 | [`core/application/`](core/application/) | Initialization, ingest, lint, indexing, federated search and context building |
 | [`core/bootstrap/`](core/bootstrap/) | Registry, project and vault configuration, paths, locks and service containers |
@@ -77,6 +77,22 @@ Entry points never import `create-services.ts` or storage adapters directly.
 | [`resources/schemas/`](resources/schemas/) | Authoritative source and knowledge schemas |
 | [`skills/wiki/`](skills/wiki/), [`skills/wiki-ingest/`](skills/wiki-ingest/) | Client vault selection, Pi/MCP tool names, classification and staging |
 | [`template/`](template/) | Vault skeleton. The package root holds no knowledge base of its own. |
+
+## MCP process lifecycle
+
+The [CLI](mcp/README.md#manage-the-server) starts a detached child by default.
+The child and the foreground command take the same lifecycle lock under
+`~/.pi/pi-wiki-mcp/`. The child reports readiness to the parent over IPC
+after HTTP and the control channel are listening and `server.json` has been
+published atomically. The lock serializes lifecycle commands. Normal MCP
+requests do not hold it.
+
+The CLI queries the running process over a private Unix socket or Windows
+named pipe. A stop request identifies that instance by its launch ID.
+The CLI never signals a PID from disk. Ctrl+C, SIGTERM, and the stop command
+share the same shutdown path. HTTP drains before the process removes its
+state and closes the control channel. Management commands add no public
+HTTP routes.
 
 ## Configuration and caches
 
@@ -92,7 +108,8 @@ for the implications of running without project identity.
    invalid file triggers a warning and retains the last valid snapshot.
    MCP startup creates an empty registry only when the file is missing.
    An existing invalid file blocks startup. Local init can also create a registry.
-   Port changes trigger a restart notice.
+   Core compares the current port setting with both the original setting
+   and the live port. A temporary CLI override alone triggers no restart notice.
 2. Core locks the canonical paths and rereads the registry and applicable
    project file after waiting. If the label now points elsewhere, Core
    refuses the operation.
