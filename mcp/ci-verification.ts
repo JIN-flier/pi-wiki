@@ -1,1 +1,1 @@
-export const check: number = "type mismatch";
+export const check = true;

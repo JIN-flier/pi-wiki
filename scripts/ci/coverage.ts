@@ -4,7 +4,7 @@ import { matchesGlob, relative } from "node:path";
 import ts from "typescript";
 
 const include = ["index.ts", "{commands,core,tools,mcp}/**/*.ts", "scripts/*.ts"];
-const minimum = { lines: 90, branches: 80, functions: 90 };
+const minimum = { lines: 90, branches: 100, functions: 90 };
 const report = "coverage/lcov.info";
 
 export function coverageArgs(limits = minimum): string[] {
