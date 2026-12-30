@@ -179,7 +179,7 @@ npm run lint
 npm run typecheck
 npm run test:coverage
 npm pack
-bash scripts/smoke-package.sh "flier-pi-wiki-$(node -p 'require("./package.json").version').tgz"
+bash scripts/smoke-package.sh "jin-flier-pi-wiki-$(node -p 'require("./package.json").version').tgz"
 ```
 
 `npm run lint` checks TypeScript and JavaScript, including tests, scripts

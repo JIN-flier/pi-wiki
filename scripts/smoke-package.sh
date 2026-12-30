@@ -17,7 +17,7 @@ export HOME="$scratch/home"
 mkdir "$HOME"
 
 # Exercise the TypeScript entry through Pi's loader with a separate registry.
-HOME="$scratch/pi" node --input-type=module - "$scratch/prefix/lib/node_modules/@flier/pi-wiki" <<'JS'
+HOME="$scratch/pi" node --input-type=module - "$scratch/prefix/lib/node_modules/@jin-flier/pi-wiki" <<'JS'
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
