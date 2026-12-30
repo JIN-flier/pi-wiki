@@ -1,6 +1,6 @@
 {
-  "name": "@flier/pi-wiki",
-  "version": "0.5.0",
+  "name": "@jin-flier/pi-wiki",
+  "version": "0.5.1",
   "description": "LLM-Wiki: Markdown-first personal knowledge base for Pi (ingest, lint, hybrid retrieval)",
   "type": "module",
   "license": "MIT",
@@ -17,7 +17,9 @@
   "engines": {
     "node": ">=24.2.0"
   },
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "pi-wiki-mcp": "dist/mcp/serve-http.js"
   },
